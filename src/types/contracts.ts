@@ -1,0 +1,154 @@
+/**
+ * Shared module interfaces and WorkspaceContext contract.
+ * Frozen Phase-1 contract: UI components consume `useWorkspace()` and never
+ * import storage internals directly.
+ */
+
+import { context } from "nsh";
+import type {
+  Collection,
+  CollectionFolder,
+  CollectionRequestItem,
+  EnvVariable,
+  Environment,
+  ExportModalData,
+  HistoryEntry,
+  ImportModalMode,
+  KeyValueRow,
+  PromptModalData,
+  RequestDraft,
+  RequestSubTab,
+  RequestTab,
+  ResponseSubTab,
+  SidebarSection,
+  ToastMessage,
+} from "./models";
+
+export interface StoreAdapter {
+  readJson<T>(key: string): Promise<T | null>;
+  writeJson<T>(key: string, data: T): Promise<void>;
+  remove(key: string): Promise<void>;
+  writeTextFile(filename: string, content: string): Promise<string | null>;
+  backendName(): "fs" | "storage";
+}
+
+export interface WorkspaceStore {
+  // Reactive state accessors
+  ready(): boolean;
+  collections(): Collection[];
+  history(): HistoryEntry[];
+  environments(): Environment[];
+  activeEnvId(): string | null;
+  activeEnvironment(): Environment | null;
+  activeVariables(): Record<string, string>;
+  tabs(): RequestTab[];
+  activeTabId(): string;
+  activeTab(): RequestTab;
+  sidebarSection(): SidebarSection;
+  sidebarSearch(): string;
+  responseWordWrap(): boolean;
+  importModalOpen(): boolean;
+  importModalMode(): ImportModalMode;
+  saveModalOpen(): boolean;
+  exportModalData(): ExportModalData | null;
+  promptModalData(): PromptModalData | null;
+  toast(): ToastMessage | null;
+
+  // Tab actions
+  newTab(draft?: Partial<RequestDraft>): string;
+  selectTab(tabId: string): void;
+  closeTab(tabId: string): void;
+  duplicateTab(tabId: string): string;
+  updateActiveDraft(updater: (draft: RequestDraft) => RequestDraft): void;
+  setActiveUrl(url: string): void;
+  setActiveParams(params: KeyValueRow[]): void;
+  setActiveRequestSubTab(tab: RequestSubTab): void;
+  setActiveResponseSubTab(tab: ResponseSubTab): void;
+  toggleResponseWordWrap(): void;
+
+  // HTTP Execution
+  sendActiveRequest(): Promise<void>;
+  cancelActiveRequest(): void;
+
+  // Collection CRUD & Import/Export
+  createCollection(name: string): Collection;
+  renameCollection(collectionId: string, name: string): void;
+  deleteCollection(collectionId: string): void;
+  createFolder(
+    collectionId: string,
+    parentFolderId: string | null,
+    name: string,
+  ): CollectionFolder | null;
+  renameFolder(collectionId: string, folderId: string, name: string): void;
+  deleteFolder(collectionId: string, folderId: string): void;
+  addRequestToCollection(
+    collectionId: string,
+    folderId: string | null,
+    draft?: RequestDraft,
+  ): CollectionRequestItem | null;
+  saveActiveTabToCollection(
+    collectionId: string,
+    folderId: string | null,
+    name: string,
+  ): void;
+  saveActiveTab(): void;
+  renameCollectionRequest(
+    collectionId: string,
+    requestId: string,
+    name: string,
+  ): void;
+  deleteCollectionRequest(collectionId: string, requestId: string): void;
+  duplicateCollectionRequest(collectionId: string, requestId: string): void;
+  openCollectionRequest(
+    collectionId: string,
+    folderId: string | null,
+    item: CollectionRequestItem,
+  ): void;
+  importPostmanJson(
+    jsonText: string,
+  ):
+    | { ok: true; collection: Collection; requestCount: number }
+    | { ok: false; error: string };
+  exportCollectionAsPostman(collectionId: string): string | null;
+  importCurlToNewTab(
+    curlCommand: string,
+  ): { ok: true; tabId: string } | { ok: false; error: string };
+  exportActiveRequestAsCurl(): string;
+
+  // History actions
+  openHistoryEntry(entry: HistoryEntry): void;
+  deleteHistoryEntry(entryId: string): void;
+  clearHistory(): void;
+
+  // Environment actions
+  setActiveEnvId(envId: string | null): void;
+  createEnvironment(name: string): Environment;
+  renameEnvironment(envId: string, name: string): void;
+  deleteEnvironment(envId: string): void;
+  setEnvironmentVariables(envId: string, variables: EnvVariable[]): void;
+
+  // Sidebar / Modal / Toast actions
+  setSidebarSection(section: SidebarSection): void;
+  setSidebarSearch(query: string): void;
+  openImportModal(mode?: ImportModalMode): void;
+  closeImportModal(): void;
+  openSaveModal(): void;
+  closeSaveModal(): void;
+  openExportModal(data: ExportModalData): void;
+  closeExportModal(): void;
+  openPromptModal(data: PromptModalData): void;
+  closePromptModal(): void;
+  showToast(text: string, kind?: "info" | "success" | "error"): void;
+  dismissToast(): void;
+  saveToDataFile(filename: string, content: string): Promise<string | null>;
+}
+
+export const WorkspaceContext = context<WorkspaceStore | null>(null);
+
+export function useWorkspace(): WorkspaceStore {
+  const store = WorkspaceContext();
+  if (!store) {
+    throw new Error("useWorkspace() must be called inside WorkspaceContext.Provider");
+  }
+  return store;
+}

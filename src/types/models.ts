@@ -1,0 +1,419 @@
+/**
+ * Shared domain models and factory helpers for Rustman.
+ * Frozen Phase-1 contract: all modules import canonical types from here.
+ */
+
+export type HttpMethod =
+  | "GET"
+  | "POST"
+  | "PUT"
+  | "PATCH"
+  | "DELETE"
+  | "HEAD"
+  | "OPTIONS";
+
+export const HTTP_METHODS: readonly HttpMethod[] = [
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS",
+] as const;
+
+export interface KeyValueRow {
+  id: string;
+  key: string;
+  value: string;
+  enabled: boolean;
+  description?: string;
+}
+
+export type FormDataFieldType = "text" | "file";
+
+export interface FormDataRow {
+  id: string;
+  key: string;
+  value: string;
+  type: FormDataFieldType;
+  enabled: boolean;
+  fileName?: string;
+  /** In-memory File handle picked via Picker.pickFiles (not persisted to JSON). */
+  file?: File | null;
+}
+
+export type AuthType = "none" | "bearer" | "basic" | "apikey";
+export type ApiKeyLocation = "header" | "query";
+
+export interface AuthConfig {
+  type: AuthType;
+  bearerToken: string;
+  basicUsername: string;
+  basicPassword: string;
+  apiKeyName: string;
+  apiKeyValue: string;
+  apiKeyIn: ApiKeyLocation;
+}
+
+export type BodyMode = "none" | "raw" | "urlencoded" | "formdata";
+export type RawBodyLanguage = "json" | "text" | "xml" | "html";
+
+export interface BodyConfig {
+  mode: BodyMode;
+  rawLanguage: RawBodyLanguage;
+  raw: string;
+  urlencoded: KeyValueRow[];
+  formdata: FormDataRow[];
+}
+
+export interface RequestSettings {
+  /** Request timeout in milliseconds; 0 disables timeout. */
+  timeoutMs: number;
+  /** Whether to automatically follow 3xx redirects. */
+  followRedirects: boolean;
+}
+
+export interface RequestDraft {
+  name: string;
+  method: HttpMethod;
+  url: string;
+  params: KeyValueRow[];
+  headers: KeyValueRow[];
+  auth: AuthConfig;
+  body: BodyConfig;
+  settings: RequestSettings;
+}
+
+export interface ResponseHeader {
+  name: string;
+  value: string;
+}
+
+export interface ParsedCookie {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  expires?: string;
+  maxAge?: string;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite?: string;
+  raw: string;
+}
+
+export interface HttpResponseData {
+  status: number;
+  statusText: string;
+  ok: boolean;
+  finalUrl: string;
+  redirected: boolean;
+  elapsedMs: number;
+  sizeBytes: number;
+  contentType: string;
+  headers: ResponseHeader[];
+  cookies: ParsedCookie[];
+  bodyText: string;
+  timestamp: number;
+}
+
+export type RequestErrorKind =
+  | "network"
+  | "timeout"
+  | "aborted"
+  | "invalid_url"
+  | "unknown";
+
+export interface RequestExecutionError {
+  kind: RequestErrorKind;
+  message: string;
+  elapsedMs: number;
+  timestamp: number;
+}
+
+export type RequestSubTab = "params" | "auth" | "headers" | "body" | "settings";
+export type ResponseSubTab = "pretty" | "raw" | "headers" | "cookies";
+
+export interface RequestTab {
+  id: string;
+  collectionId: string | null;
+  folderId: string | null;
+  savedRequestId: string | null;
+  dirty: boolean;
+  draft: RequestDraft;
+  activeRequestTab: RequestSubTab;
+  activeResponseTab: ResponseSubTab;
+  loading: boolean;
+  loadingStartedAt: number | null;
+  response: HttpResponseData | null;
+  error: RequestExecutionError | null;
+}
+
+export interface CollectionRequestItem {
+  id: string;
+  name: string;
+  draft: RequestDraft;
+  updatedAt: number;
+}
+
+export interface CollectionFolder {
+  id: string;
+  name: string;
+  folders: CollectionFolder[];
+  requests: CollectionRequestItem[];
+}
+
+export interface Collection {
+  id: string;
+  name: string;
+  description?: string;
+  folders: CollectionFolder[];
+  requests: CollectionRequestItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HistoryEntry {
+  id: string;
+  timestamp: number;
+  method: HttpMethod;
+  url: string;
+  resolvedUrl: string;
+  status: number | null;
+  statusText: string;
+  elapsedMs: number;
+  sizeBytes: number;
+  errorMessage: string | null;
+  draft: RequestDraft;
+}
+
+export interface EnvVariable {
+  id: string;
+  key: string;
+  value: string;
+  enabled: boolean;
+  secret: boolean;
+}
+
+export interface Environment {
+  id: string;
+  name: string;
+  variables: EnvVariable[];
+  updatedAt: number;
+}
+
+export type SidebarSection = "collections" | "history" | "environments";
+export type ImportModalMode = "curl" | "postman";
+
+export interface ExportModalData {
+  title: string;
+  format: "curl" | "postman";
+  content: string;
+  suggestedFilename: string;
+}
+
+export interface PromptModalData {
+  title: string;
+  label: string;
+  initialValue: string;
+  placeholder?: string;
+  submitLabel: string;
+  onSubmit: (value: string) => void;
+}
+
+export interface ToastMessage {
+  id: string;
+  text: string;
+  kind: "info" | "success" | "error";
+}
+
+export type JsonTokenType =
+  | "key"
+  | "string"
+  | "number"
+  | "boolean"
+  | "null"
+  | "punctuation"
+  | "whitespace";
+
+export interface JsonToken {
+  type: JsonTokenType;
+  text: string;
+}
+
+export interface PersistedWorkspaceSnapshot {
+  version: number;
+  collections: Collection[];
+  history: HistoryEntry[];
+  environments: Environment[];
+  activeEnvId: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Factory & Clone Helpers
+// ---------------------------------------------------------------------------
+
+let fallbackCounter = 0;
+
+export function createId(prefix = "id"): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `${prefix}_${crypto.randomUUID().slice(0, 12)}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  fallbackCounter += 1;
+  return `${prefix}_${Date.now().toString(36)}_${fallbackCounter.toString(36)}`;
+}
+
+export function createKeyValueRow(
+  key = "",
+  value = "",
+  enabled = true,
+  description = "",
+): KeyValueRow {
+  return {
+    id: createId("kv"),
+    key,
+    value,
+    enabled,
+    description,
+  };
+}
+
+export function createFormDataRow(
+  key = "",
+  value = "",
+  type: FormDataFieldType = "text",
+  enabled = true,
+): FormDataRow {
+  return {
+    id: createId("fd"),
+    key,
+    value,
+    type,
+    enabled,
+    fileName: undefined,
+    file: null,
+  };
+}
+
+export function createEnvVariable(
+  key = "",
+  value = "",
+  enabled = true,
+  secret = false,
+): EnvVariable {
+  return {
+    id: createId("var"),
+    key,
+    value,
+    enabled,
+    secret,
+  };
+}
+
+export function createDefaultAuth(): AuthConfig {
+  return {
+    type: "none",
+    bearerToken: "",
+    basicUsername: "",
+    basicPassword: "",
+    apiKeyName: "X-API-Key",
+    apiKeyValue: "",
+    apiKeyIn: "header",
+  };
+}
+
+export function createDefaultBody(): BodyConfig {
+  return {
+    mode: "none",
+    rawLanguage: "json",
+    raw: "",
+    urlencoded: [],
+    formdata: [],
+  };
+}
+
+export function createDefaultSettings(): RequestSettings {
+  return {
+    timeoutMs: 30000,
+    followRedirects: true,
+  };
+}
+
+export function createBlankRequestDraft(
+  overrides?: Partial<RequestDraft>,
+): RequestDraft {
+  return {
+    name: overrides?.name ?? "Untitled Request",
+    method: overrides?.method ?? "GET",
+    url: overrides?.url ?? "",
+    params: overrides?.params ? overrides.params.map((r) => ({ ...r })) : [],
+    headers: overrides?.headers ? overrides.headers.map((r) => ({ ...r })) : [],
+    auth: { ...createDefaultAuth(), ...(overrides?.auth ?? {}) },
+    body: {
+      ...createDefaultBody(),
+      ...(overrides?.body ?? {}),
+      urlencoded: overrides?.body?.urlencoded
+        ? overrides.body.urlencoded.map((r) => ({ ...r }))
+        : [],
+      formdata: overrides?.body?.formdata
+        ? overrides.body.formdata.map((r) => ({ ...r }))
+        : [],
+    },
+    settings: { ...createDefaultSettings(), ...(overrides?.settings ?? {}) },
+  };
+}
+
+/** Deep-clones a RequestDraft while dropping non-serializable File handles when requested. */
+export function cloneRequestDraft(
+  draft: RequestDraft,
+  stripFiles = false,
+): RequestDraft {
+  return {
+    name: draft.name,
+    method: draft.method,
+    url: draft.url,
+    params: draft.params.map((r) => ({ ...r })),
+    headers: draft.headers.map((r) => ({ ...r })),
+    auth: { ...draft.auth },
+    body: {
+      mode: draft.body.mode,
+      rawLanguage: draft.body.rawLanguage,
+      raw: draft.body.raw,
+      urlencoded: draft.body.urlencoded.map((r) => ({ ...r })),
+      formdata: draft.body.formdata.map((r) => ({
+        ...r,
+        file: stripFiles ? null : (r.file ?? null),
+      })),
+    },
+    settings: { ...draft.settings },
+  };
+}
+
+export function createRequestTab(
+  draft?: Partial<RequestDraft>,
+  link?: {
+    collectionId: string | null;
+    folderId: string | null;
+    savedRequestId: string | null;
+  },
+): RequestTab {
+  return {
+    id: createId("tab"),
+    collectionId: link?.collectionId ?? null,
+    folderId: link?.folderId ?? null,
+    savedRequestId: link?.savedRequestId ?? null,
+    dirty: false,
+    draft: createBlankRequestDraft(draft),
+    activeRequestTab: "params",
+    activeResponseTab: "pretty",
+    loading: false,
+    loadingStartedAt: null,
+    response: null,
+    error: null,
+  };
+}

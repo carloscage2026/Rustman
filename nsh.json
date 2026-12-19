@@ -1,0 +1,95 @@
+{
+  "name": "Rustman",
+  "id": "com.rustman.app",
+  "version": "1.0.0",
+  "build": 1,
+  "dataDir": "${homeDir}/.rustman",
+  "appearance": "dark",
+  "window": {
+    "title": "Rustman",
+    "defaultSize": {
+      "width": 1280,
+      "height": 820
+    },
+    "minSize": {
+      "width": 900,
+      "height": 600
+    }
+  },
+  "theme": {
+    "cssVars": {
+      "theme": {
+        "radius": "6px"
+      },
+      "light": {
+        "background": "#f8f9fb",
+        "foreground": "#111827",
+        "card": "#ffffff",
+        "card-foreground": "#111827",
+        "popover": "#ffffff",
+        "popover-foreground": "#111827",
+        "primary": "#e8592c",
+        "primary-foreground": "#ffffff",
+        "secondary": "#eceef2",
+        "secondary-foreground": "#1f2937",
+        "muted": "#eef0f4",
+        "muted-foreground": "#64748b",
+        "accent": "#e5e8ef",
+        "accent-foreground": "#111827",
+        "destructive": "#dc2626",
+        "border": "#d8dde6",
+        "input": "#d0d6e0",
+        "ring": "#e8592c",
+        "sidebar": "#f1f3f7",
+        "sidebar-foreground": "#111827",
+        "sidebar-primary": "#e8592c",
+        "sidebar-primary-foreground": "#ffffff",
+        "sidebar-accent": "#e4e7ee",
+        "sidebar-accent-foreground": "#111827",
+        "sidebar-border": "#d8dde6",
+        "sidebar-ring": "#e8592c"
+      },
+      "dark": {
+        "background": "#12151c",
+        "foreground": "#e6eaf2",
+        "card": "#181c25",
+        "card-foreground": "#e6eaf2",
+        "popover": "#1d222e",
+        "popover-foreground": "#e6eaf2",
+        "primary": "#ff6c37",
+        "primary-foreground": "#ffffff",
+        "secondary": "#232938",
+        "secondary-foreground": "#dce2ee",
+        "muted": "#1e2330",
+        "muted-foreground": "#8c96ab",
+        "accent": "#283042",
+        "accent-foreground": "#f1f5f9",
+        "destructive": "#ef4444",
+        "border": "#2a3142",
+        "input": "#313a4f",
+        "ring": "#ff6c37",
+        "sidebar": "#151922",
+        "sidebar-foreground": "#dce2ee",
+        "sidebar-primary": "#ff6c37",
+        "sidebar-primary-foreground": "#ffffff",
+        "sidebar-accent": "#232a3a",
+        "sidebar-accent-foreground": "#f8fafc",
+        "sidebar-border": "#262d3d",
+        "sidebar-ring": "#ff6c37"
+      }
+    }
+  },
+  "capabilities": {
+    "network": {
+      "hosts": ["*"]
+    },
+    "fs": {
+      "read": ["${dataDir}"],
+      "write": ["${dataDir}"]
+    },
+    "clipboard": true,
+    "picker": true,
+    "homeDir": true,
+    "application": true
+  }
+}
