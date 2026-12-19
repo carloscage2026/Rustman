@@ -1,48 +1,895 @@
-import type { Collection } from "../types/models";
-import { createId } from "../types/models";
+import { applyQueryParamsToUrl, parseQueryParamsFromUrl } from "../engine";
+import type {
+  AuthConfig,
+  BodyConfig,
+  Collection,
+  CollectionFolder,
+  CollectionRequestItem,
+  FormDataRow,
+  HttpMethod,
+  KeyValueRow,
+  RawBodyLanguage,
+} from "../types/models";
+import {
+  HTTP_METHODS,
+  createBlankRequestDraft,
+  createDefaultAuth,
+  createDefaultBody,
+  createFormDataRow,
+  createId,
+  createKeyValueRow,
+} from "../types/models";
+
+const POSTMAN_V21_SCHEMA =
+  "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+
+const VALID_HTTP_METHODS = new Set<string>(HTTP_METHODS);
+const VALID_RAW_LANGUAGES = new Set<string>(["json", "text", "xml", "html"]);
+
+interface PostmanDescriptionObject {
+  content?: unknown;
+  type?: unknown;
+}
+
+interface PostmanKvEntry {
+  key?: unknown;
+  value?: unknown;
+  type?: unknown;
+  src?: unknown;
+  disabled?: unknown;
+  description?: unknown;
+}
+
+interface PostmanUrlObject {
+  raw?: unknown;
+  protocol?: unknown;
+  host?: unknown;
+  port?: unknown;
+  path?: unknown;
+  query?: unknown;
+  hash?: unknown;
+}
+
+interface PostmanAuthObject {
+  type?: unknown;
+  bearer?: unknown;
+  basic?: unknown;
+  apikey?: unknown;
+}
+
+interface PostmanBodyObject {
+  mode?: unknown;
+  raw?: unknown;
+  urlencoded?: unknown;
+  formdata?: unknown;
+  graphql?: {
+    query?: unknown;
+    variables?: unknown;
+  };
+  disabled?: unknown;
+  options?: {
+    raw?: {
+      language?: unknown;
+    };
+  };
+}
+
+interface PostmanRequestObject {
+  method?: unknown;
+  header?: unknown;
+  body?: unknown;
+  url?: unknown;
+  auth?: unknown;
+  description?: unknown;
+}
+
+interface PostmanItem {
+  name?: unknown;
+  description?: unknown;
+  item?: unknown;
+  request?: unknown;
+  auth?: unknown;
+}
+
+interface PostmanDocument {
+  info?: {
+    _postman_id?: unknown;
+    name?: unknown;
+    description?: unknown;
+    schema?: unknown;
+  };
+  item?: unknown;
+  auth?: unknown;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toStringOrEmpty(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  return "";
+}
+
+function extractDescription(desc: unknown): string {
+  if (typeof desc === "string") return desc;
+  if (isPlainObject(desc)) {
+    const obj = desc as PostmanDescriptionObject;
+    if (typeof obj.content === "string") return obj.content;
+  }
+  return "";
+}
+
+function normalizeHttpMethod(raw: unknown): HttpMethod {
+  if (typeof raw === "string") {
+    const upper = raw.trim().toUpperCase();
+    if (VALID_HTTP_METHODS.has(upper)) {
+      return upper as HttpMethod;
+    }
+  }
+  return "GET";
+}
 
 /**
- * Imports a Postman Collection v2.1 JSON document into a Rustman Collection.
- * Stub baseline — full recursive converter owned by `storage-builder`.
+ * Reads Postman auth parameter lists (v2.1 array of `{ key, value }`) as well
+ * as v2.0 plain object maps (`{ token: "..." }`).
+ */
+function readAuthParams(raw: unknown): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (!isPlainObject(entry)) continue;
+      const key = toStringOrEmpty(entry.key).trim();
+      if (!key) continue;
+      result[key] = toStringOrEmpty(entry.value);
+    }
+    return result;
+  }
+  if (isPlainObject(raw)) {
+    for (const [k, v] of Object.entries(raw)) {
+      if (v !== undefined && v !== null) {
+        result[k] = toStringOrEmpty(v);
+      }
+    }
+  }
+  return result;
+}
+
+function parsePostmanAuth(
+  raw: unknown,
+  inherited?: AuthConfig,
+): AuthConfig {
+  if (!isPlainObject(raw)) {
+    return inherited ? { ...inherited } : createDefaultAuth();
+  }
+  const obj = raw as PostmanAuthObject;
+  const authType = toStringOrEmpty(obj.type).trim().toLowerCase();
+
+  if (!authType) {
+    return inherited ? { ...inherited } : createDefaultAuth();
+  }
+
+  if (authType === "noauth" || authType === "none") {
+    return createDefaultAuth();
+  }
+
+  if (authType === "bearer") {
+    const map = readAuthParams(obj.bearer);
+    return {
+      ...createDefaultAuth(),
+      type: "bearer",
+      bearerToken: map.token ?? "",
+    };
+  }
+
+  if (authType === "basic") {
+    const map = readAuthParams(obj.basic);
+    return {
+      ...createDefaultAuth(),
+      type: "basic",
+      basicUsername: map.username ?? "",
+      basicPassword: map.password ?? "",
+    };
+  }
+
+  if (authType === "apikey") {
+    const map = readAuthParams(obj.apikey);
+    const keyIn = map.in?.trim().toLowerCase() === "query" ? "query" : "header";
+    return {
+      ...createDefaultAuth(),
+      type: "apikey",
+      apiKeyName: map.key || "X-API-Key",
+      apiKeyValue: map.value ?? "",
+      apiKeyIn: keyIn,
+    };
+  }
+
+  // Unsupported Postman auth types (oauth2, awsv4, digest, etc.) fall back cleanly
+  return createDefaultAuth();
+}
+
+function parsePostmanHeaders(raw: unknown): KeyValueRow[] {
+  if (Array.isArray(raw)) {
+    const rows: KeyValueRow[] = [];
+    for (const entry of raw) {
+      if (!isPlainObject(entry)) continue;
+      const kv = entry as PostmanKvEntry;
+      const key = toStringOrEmpty(kv.key);
+      const value = toStringOrEmpty(kv.value);
+      if (!key && !value) continue;
+      rows.push(
+        createKeyValueRow(
+          key,
+          value,
+          kv.disabled !== true,
+          extractDescription(kv.description),
+        ),
+      );
+    }
+    return rows;
+  }
+
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    const rows: KeyValueRow[] = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const idx = line.indexOf(":");
+      if (idx <= 0) continue;
+      const key = line.slice(0, idx).trim();
+      const value = line.slice(idx + 1).trim();
+      if (key) {
+        rows.push(createKeyValueRow(key, value, true));
+      }
+    }
+    return rows;
+  }
+
+  return [];
+}
+
+function buildUrlFromPostmanObject(obj: PostmanUrlObject): string {
+  const protocol = toStringOrEmpty(obj.protocol).trim();
+  const host = Array.isArray(obj.host)
+    ? obj.host.map((h) => toStringOrEmpty(h)).filter(Boolean).join(".")
+    : toStringOrEmpty(obj.host).trim();
+  const port = toStringOrEmpty(obj.port).trim();
+  const pathStr = Array.isArray(obj.path)
+    ? obj.path.map((p) => toStringOrEmpty(p)).join("/")
+    : toStringOrEmpty(obj.path);
+  const hash = toStringOrEmpty(obj.hash).trim();
+
+  let out = "";
+  if (protocol && host) {
+    out += `${protocol}://${host}`;
+  } else if (host) {
+    out += host;
+  }
+
+  if (port && host) {
+    out += `:${port}`;
+  }
+
+  if (pathStr) {
+    if (out && !out.endsWith("/") && !pathStr.startsWith("/")) {
+      out += `/${pathStr}`;
+    } else if (out.endsWith("/") && pathStr.startsWith("/")) {
+      out += pathStr.slice(1);
+    } else {
+      out += pathStr;
+    }
+  }
+
+  if (hash) {
+    out += hash.startsWith("#") ? hash : `#${hash}`;
+  }
+
+  return out;
+}
+
+function parsePostmanUrl(raw: unknown): { url: string; params: KeyValueRow[] } {
+  if (typeof raw === "string") {
+    const url = raw.trim();
+    return {
+      url,
+      params: parseQueryParamsFromUrl(url),
+    };
+  }
+
+  if (!isPlainObject(raw)) {
+    return { url: "", params: [] };
+  }
+
+  const obj = raw as PostmanUrlObject;
+  let url =
+    typeof obj.raw === "string" && obj.raw.trim().length > 0
+      ? obj.raw.trim()
+      : buildUrlFromPostmanObject(obj);
+
+  if (Array.isArray(obj.query) && obj.query.length > 0) {
+    const params: KeyValueRow[] = [];
+    for (const entry of obj.query) {
+      if (!isPlainObject(entry)) continue;
+      const kv = entry as PostmanKvEntry;
+      params.push(
+        createKeyValueRow(
+          toStringOrEmpty(kv.key),
+          toStringOrEmpty(kv.value),
+          kv.disabled !== true,
+          extractDescription(kv.description),
+        ),
+      );
+    }
+
+    // If URL had no query portion yet but enabled query params exist, sync them into URL
+    const hashIdx = url.indexOf("#");
+    const beforeHash = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+    const hasQueryInUrl = beforeHash.includes("?");
+    const hasEnabledParams = params.some(
+      (p) => p.enabled && (p.key.length > 0 || p.value.length > 0),
+    );
+    if (!hasQueryInUrl && hasEnabledParams) {
+      url = applyQueryParamsToUrl(url, params);
+    }
+
+    return { url, params };
+  }
+
+  return {
+    url,
+    params: parseQueryParamsFromUrl(url),
+  };
+}
+
+function inferRawBodyLanguage(
+  explicitLang: unknown,
+  rawText: string,
+  headers: KeyValueRow[],
+): RawBodyLanguage {
+  if (typeof explicitLang === "string") {
+    const lower = explicitLang.trim().toLowerCase();
+    if (VALID_RAW_LANGUAGES.has(lower)) {
+      return lower as RawBodyLanguage;
+    }
+    if (lower === "javascript") {
+      return "text";
+    }
+  }
+
+  const ctHeader = headers.find(
+    (h) => h.enabled && h.key.trim().toLowerCase() === "content-type",
+  );
+  if (ctHeader) {
+    const ct = ctHeader.value.toLowerCase();
+    if (ct.includes("json")) return "json";
+    if (ct.includes("xml")) return "xml";
+    if (ct.includes("html")) return "html";
+    if (ct.includes("text/plain")) return "text";
+  }
+
+  const trimmed = rawText.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return "json";
+  }
+  if (trimmed.startsWith("<!DOCTYPE html") || trimmed.startsWith("<html")) {
+    return "html";
+  }
+  if (trimmed.startsWith("<?xml") || trimmed.startsWith("<")) {
+    return "xml";
+  }
+  return "text";
+}
+
+function extractBasename(pathStr: string): string {
+  const leaf = pathStr.replace(/^.*[\\/]/, "").trim();
+  return leaf || pathStr;
+}
+
+function parsePostmanBody(raw: unknown, headers: KeyValueRow[]): BodyConfig {
+  if (!isPlainObject(raw)) {
+    return createDefaultBody();
+  }
+
+  const obj = raw as PostmanBodyObject;
+  if (obj.disabled === true) {
+    return createDefaultBody();
+  }
+
+  const mode = toStringOrEmpty(obj.mode).trim().toLowerCase();
+
+  if (mode === "raw") {
+    const rawText = typeof obj.raw === "string" ? obj.raw : "";
+    const lang = inferRawBodyLanguage(obj.options?.raw?.language, rawText, headers);
+    return {
+      ...createDefaultBody(),
+      mode: "raw",
+      rawLanguage: lang,
+      raw: rawText,
+    };
+  }
+
+  if (mode === "urlencoded") {
+    const rows: KeyValueRow[] = [];
+    if (Array.isArray(obj.urlencoded)) {
+      for (const entry of obj.urlencoded) {
+        if (!isPlainObject(entry)) continue;
+        const kv = entry as PostmanKvEntry;
+        rows.push(
+          createKeyValueRow(
+            toStringOrEmpty(kv.key),
+            toStringOrEmpty(kv.value),
+            kv.disabled !== true,
+            extractDescription(kv.description),
+          ),
+        );
+      }
+    }
+    return {
+      ...createDefaultBody(),
+      mode: "urlencoded",
+      urlencoded: rows,
+    };
+  }
+
+  if (mode === "formdata") {
+    const rows: FormDataRow[] = [];
+    if (Array.isArray(obj.formdata)) {
+      for (const entry of obj.formdata) {
+        if (!isPlainObject(entry)) continue;
+        const kv = entry as PostmanKvEntry;
+        const isFile = toStringOrEmpty(kv.type).trim().toLowerCase() === "file";
+        if (isFile) {
+          const srcRaw = Array.isArray(kv.src)
+            ? toStringOrEmpty(kv.src[0])
+            : toStringOrEmpty(kv.src);
+          const row = createFormDataRow(
+            toStringOrEmpty(kv.key),
+            srcRaw,
+            "file",
+            kv.disabled !== true,
+          );
+          if (srcRaw) {
+            row.fileName = extractBasename(srcRaw);
+          }
+          rows.push(row);
+        } else {
+          rows.push(
+            createFormDataRow(
+              toStringOrEmpty(kv.key),
+              toStringOrEmpty(kv.value),
+              "text",
+              kv.disabled !== true,
+            ),
+          );
+        }
+      }
+    }
+    return {
+      ...createDefaultBody(),
+      mode: "formdata",
+      formdata: rows,
+    };
+  }
+
+  if (mode === "graphql" && isPlainObject(obj.graphql)) {
+    const query = toStringOrEmpty(obj.graphql.query);
+    const rawVars = obj.graphql.variables;
+    let variables: unknown = undefined;
+    if (typeof rawVars === "string" && rawVars.trim().length > 0) {
+      try {
+        variables = JSON.parse(rawVars);
+      } catch {
+        variables = rawVars;
+      }
+    } else if (isPlainObject(rawVars)) {
+      variables = rawVars;
+    }
+    const payload =
+      variables !== undefined ? { query, variables } : { query };
+    return {
+      ...createDefaultBody(),
+      mode: "raw",
+      rawLanguage: "json",
+      raw: JSON.stringify(payload, null, 2),
+    };
+  }
+
+  return createDefaultBody();
+}
+
+function parsePostmanRequestItem(
+  entry: PostmanItem,
+  inheritedAuth: AuthConfig | undefined,
+  now: number,
+): CollectionRequestItem {
+  const rawReq = entry.request;
+  const reqObj: PostmanRequestObject =
+    typeof rawReq === "string"
+      ? { method: "GET", url: rawReq }
+      : isPlainObject(rawReq)
+        ? (rawReq as PostmanRequestObject)
+        : {};
+
+  const method = normalizeHttpMethod(reqObj.method);
+  const { url, params } = parsePostmanUrl(reqObj.url);
+  const headers = parsePostmanHeaders(reqObj.header);
+  const auth = parsePostmanAuth(reqObj.auth ?? entry.auth, inheritedAuth);
+  const body = parsePostmanBody(reqObj.body, headers);
+
+  const itemName =
+    toStringOrEmpty(entry.name).trim() ||
+    url ||
+    "Untitled Request";
+
+  return {
+    id: createId("req"),
+    name: itemName,
+    updatedAt: now,
+    draft: createBlankRequestDraft({
+      name: itemName,
+      method,
+      url,
+      params,
+      headers,
+      auth,
+      body,
+    }),
+  };
+}
+
+function parseItemList(
+  items: unknown[],
+  inheritedAuth: AuthConfig | undefined,
+  now: number,
+): {
+  folders: CollectionFolder[];
+  requests: CollectionRequestItem[];
+  requestCount: number;
+} {
+  const folders: CollectionFolder[] = [];
+  const requests: CollectionRequestItem[] = [];
+  let requestCount = 0;
+
+  for (const rawEntry of items) {
+    if (!isPlainObject(rawEntry)) continue;
+    const entry = rawEntry as PostmanItem;
+
+    if (Array.isArray(entry.item)) {
+      const folderAuth = entry.auth
+        ? parsePostmanAuth(entry.auth, inheritedAuth)
+        : inheritedAuth;
+      const child = parseItemList(entry.item, folderAuth, now);
+      folders.push({
+        id: createId("fld"),
+        name: toStringOrEmpty(entry.name).trim() || "Untitled Folder",
+        folders: child.folders,
+        requests: child.requests,
+      });
+      requestCount += child.requestCount;
+    } else if (entry.request !== undefined && entry.request !== null) {
+      requests.push(parsePostmanRequestItem(entry, inheritedAuth, now));
+      requestCount += 1;
+    }
+  }
+
+  return { folders, requests, requestCount };
+}
+
+/**
+ * Imports a Postman Collection v2.1 (and compatible v2.0) JSON document into a
+ * Rustman `Collection` with full recursive folder support.
  */
 export function importPostmanCollectionV21(jsonText: string): {
   collection: Collection;
   requestCount: number;
 } {
-  const parsed = JSON.parse(jsonText) as { info?: { name?: string } };
-  if (!parsed || typeof parsed !== "object" || !parsed.info?.name) {
+  if (typeof jsonText !== "string" || jsonText.trim().length === 0) {
+    throw new Error("Invalid Postman Collection v2.1 JSON: input is empty");
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid Postman Collection v2.1 JSON: ${msg}`);
+  }
+
+  if (!isPlainObject(parsed)) {
+    throw new Error(
+      "Invalid Postman Collection v2.1 JSON: root must be a JSON object",
+    );
+  }
+
+  const doc = parsed as PostmanDocument;
+  if (!isPlainObject(doc.info) || typeof doc.info.name !== "string" || !doc.info.name.trim()) {
     throw new Error("Invalid Postman Collection v2.1 JSON: missing info.name");
   }
+
+  if (doc.info.schema !== undefined) {
+    if (typeof doc.info.schema !== "string") {
+      throw new Error(
+        "Invalid Postman Collection v2.1 JSON: info.schema must be a string",
+      );
+    }
+    const lowerSchema = doc.info.schema.toLowerCase();
+    if (lowerSchema.includes("/v1.") || lowerSchema.includes("collection/v1")) {
+      throw new Error(
+        "Unsupported Postman Collection v1 format; please export as Collection v2.1",
+      );
+    }
+  }
+
+  if (doc.item !== undefined && !Array.isArray(doc.item)) {
+    throw new Error(
+      "Invalid Postman Collection v2.1 JSON: 'item' must be an array",
+    );
+  }
+
   const now = Date.now();
+  const collectionAuth = doc.auth ? parsePostmanAuth(doc.auth) : undefined;
+  const { folders, requests, requestCount } = parseItemList(
+    Array.isArray(doc.item) ? doc.item : [],
+    collectionAuth,
+    now,
+  );
+
+  const description = extractDescription(doc.info.description);
+
   return {
     collection: {
       id: createId("col"),
-      name: parsed.info.name,
-      folders: [],
-      requests: [],
+      name: doc.info.name.trim(),
+      ...(description ? { description } : {}),
+      folders,
+      requests,
       createdAt: now,
       updatedAt: now,
     },
-    requestCount: 0,
+    requestCount,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Export to Postman Collection v2.1 JSON
+// ---------------------------------------------------------------------------
+
+function exportPostmanUrl(
+  rawUrl: string,
+  params: KeyValueRow[],
+): Record<string, unknown> {
+  const result: Record<string, unknown> = { raw: rawUrl };
+  const trimmed = rawUrl.trim();
+
+  if (trimmed.length > 0) {
+    let rest = trimmed;
+
+    // Extract hash fragment
+    const hashIdx = rest.indexOf("#");
+    let hash = "";
+    if (hashIdx >= 0) {
+      hash = rest.slice(hashIdx + 1);
+      rest = rest.slice(0, hashIdx);
+    }
+
+    // Strip query string for structural host/path parsing
+    const qIdx = rest.indexOf("?");
+    if (qIdx >= 0) {
+      rest = rest.slice(0, qIdx);
+    }
+
+    // Extract protocol (e.g. https://)
+    const protoMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(rest);
+    if (protoMatch) {
+      result.protocol = protoMatch[1];
+      rest = rest.slice(protoMatch[0].length);
+    }
+
+    // Split authority (host[:port]) and path
+    const slashIdx = rest.indexOf("/");
+    const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+    const pathPart = slashIdx >= 0 ? rest.slice(slashIdx + 1) : "";
+
+    if (authority) {
+      // Only treat trailing :digits as a port so `{{var}}` is never split
+      const portMatch = /^(.*):(\d+)$/.exec(authority);
+      const hostRaw = portMatch ? portMatch[1] : authority;
+      if (portMatch) {
+        result.port = portMatch[2];
+      }
+      if (hostRaw) {
+        // Don't split inside {{template.var}} placeholders
+        result.host =
+          hostRaw.includes("{{") && !hostRaw.replace(/\{\{[^}]*\}\}/g, "").includes(".")
+            ? [hostRaw]
+            : hostRaw.split(".");
+      }
+    }
+
+    if (pathPart.length > 0) {
+      result.path = pathPart.split("/");
+    }
+
+    if (hash.length > 0) {
+      result.hash = hash;
+    }
+  }
+
+  if (params.length > 0) {
+    result.query = params.map((p) => {
+      const q: Record<string, unknown> = {
+        key: p.key,
+        value: p.value,
+      };
+      if (!p.enabled) q.disabled = true;
+      if (p.description) q.description = p.description;
+      return q;
+    });
+  }
+
+  return result;
+}
+
+function exportPostmanAuth(auth: AuthConfig): Record<string, unknown> | undefined {
+  if (auth.type === "none") return undefined;
+
+  if (auth.type === "bearer") {
+    return {
+      type: "bearer",
+      bearer: [{ key: "token", value: auth.bearerToken, type: "string" }],
+    };
+  }
+
+  if (auth.type === "basic") {
+    return {
+      type: "basic",
+      basic: [
+        { key: "username", value: auth.basicUsername, type: "string" },
+        { key: "password", value: auth.basicPassword, type: "string" },
+      ],
+    };
+  }
+
+  if (auth.type === "apikey") {
+    return {
+      type: "apikey",
+      apikey: [
+        { key: "key", value: auth.apiKeyName, type: "string" },
+        { key: "value", value: auth.apiKeyValue, type: "string" },
+        { key: "in", value: auth.apiKeyIn, type: "string" },
+      ],
+    };
+  }
+
+  return undefined;
+}
+
+function exportPostmanBody(body: BodyConfig): Record<string, unknown> | undefined {
+  if (body.mode === "none") return undefined;
+
+  if (body.mode === "raw") {
+    return {
+      mode: "raw",
+      raw: body.raw,
+      options: {
+        raw: {
+          language: body.rawLanguage,
+        },
+      },
+    };
+  }
+
+  if (body.mode === "urlencoded") {
+    return {
+      mode: "urlencoded",
+      urlencoded: body.urlencoded.map((row) => {
+        const entry: Record<string, unknown> = {
+          key: row.key,
+          value: row.value,
+          type: "text",
+        };
+        if (!row.enabled) entry.disabled = true;
+        if (row.description) entry.description = row.description;
+        return entry;
+      }),
+    };
+  }
+
+  if (body.mode === "formdata") {
+    return {
+      mode: "formdata",
+      formdata: body.formdata.map((row) => {
+        if (row.type === "file") {
+          const entry: Record<string, unknown> = {
+            key: row.key,
+            type: "file",
+            src: row.value || row.fileName || "",
+          };
+          if (!row.enabled) entry.disabled = true;
+          return entry;
+        }
+        const entry: Record<string, unknown> = {
+          key: row.key,
+          value: row.value,
+          type: "text",
+        };
+        if (!row.enabled) entry.disabled = true;
+        return entry;
+      }),
+    };
+  }
+
+  return undefined;
+}
+
+function exportRequestItem(item: CollectionRequestItem): Record<string, unknown> {
+  const { draft } = item;
+  const headers = draft.headers.map((h) => {
+    const entry: Record<string, unknown> = {
+      key: h.key,
+      value: h.value,
+      type: "text",
+    };
+    if (!h.enabled) entry.disabled = true;
+    if (h.description) entry.description = h.description;
+    return entry;
+  });
+
+  const requestObj: Record<string, unknown> = {
+    method: draft.method,
+    header: headers,
+    url: exportPostmanUrl(draft.url, draft.params),
+  };
+
+  const auth = exportPostmanAuth(draft.auth);
+  if (auth) {
+    requestObj.auth = auth;
+  }
+
+  const body = exportPostmanBody(draft.body);
+  if (body) {
+    requestObj.body = body;
+  }
+
+  return {
+    name: item.name || draft.name,
+    request: requestObj,
+    response: [],
+  };
+}
+
+function exportFolder(folder: CollectionFolder): Record<string, unknown> {
+  return {
+    name: folder.name,
+    item: [
+      ...folder.folders.map(exportFolder),
+      ...folder.requests.map(exportRequestItem),
+    ],
   };
 }
 
 /**
- * Exports a Rustman Collection to Postman Collection v2.1 JSON format.
- * Stub baseline — full recursive exporter owned by `storage-builder`.
+ * Exports a Rustman `Collection` (including nested folders, headers, query
+ * params, auth, and all body modes) to Postman Collection v2.1 JSON format.
  */
 export function exportPostmanCollectionV21(collection: Collection): string {
-  return JSON.stringify(
-    {
-      info: {
-        _postman_id: collection.id,
-        name: collection.name,
-        schema:
-          "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-      },
-      item: [],
-    },
-    null,
-    2,
-  );
+  const info: Record<string, unknown> = {
+    _postman_id: collection.id,
+    name: collection.name,
+    schema: POSTMAN_V21_SCHEMA,
+  };
+  if (collection.description) {
+    info.description = collection.description;
+  }
+
+  const doc = {
+    info,
+    item: [
+      ...collection.folders.map(exportFolder),
+      ...collection.requests.map(exportRequestItem),
+    ],
+  };
+
+  return JSON.stringify(doc, null, 2);
 }

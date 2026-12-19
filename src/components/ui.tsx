@@ -11,7 +11,7 @@
  *    `class={cond ? "..." : "hidden"}` instead of `<If>` for interactive UI state!
  */
 
-import { Overlay, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, List, Overlay, signal, Text, untracked, View } from "nsh";
 import type { JSX, ViewRef } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
 import { useWorkspace } from "../types/contracts";
@@ -238,6 +238,25 @@ export interface DropdownOption {
   disabled?: boolean;
 }
 
+/**
+ * Returns a monotonically non-decreasing array of slot indices `[0, 1, ..., N-1]`.
+ * Because the list only ever grows and never shrinks, `<Each>` never removes an
+ * NSView from superview (avoiding macOS 13.7.8 `displayLinkWithTarget:` crashes),
+ * while supporting arbitrarily large lists without a hard slot cap.
+ */
+function useGrowOnlySlots(getLength: () => number, initialMin = 8) {
+  const highWater = signal(Math.max(initialMin, untracked(getLength)));
+  effect(() => {
+    const len = getLength();
+    if (len > untracked(highWater)) {
+      highWater.set(len);
+    }
+  });
+  return computed(() =>
+    Array.from({ length: highWater() }, (_, idx) => idx),
+  );
+}
+
 export function DropdownMenu(props: {
   options: readonly DropdownOption[];
   value: string;
@@ -252,6 +271,7 @@ export function DropdownMenu(props: {
 }) {
   const open = signal(false);
   const triggerRef = signal<ViewRef | null>(null);
+  const slotIndices = useGrowOnlySlots(() => props.options.length, 8);
 
   const selectedOption = () =>
     props.options.find((opt) => opt.value === props.value);
@@ -295,38 +315,47 @@ export function DropdownMenu(props: {
         }
       >
         <View class="flex-col">
-          <Each of={props.options} key={(opt) => opt.value}>
-            {(opt) => (
-              <Button
-                testID={
-                  props.optionTestIDPrefix
-                    ? `${props.optionTestIDPrefix}-${opt().value}`
-                    : undefined
-                }
-                disabled={opt().disabled}
-                selected={opt().value === props.value}
-                onPress={() => {
-                  props.onChange(opt().value);
-                  open.set(false);
-                }}
-                class="flex-row items-center justify-between gap-3 rounded px-2.5 py-1.5 hover:bg-accent selected:bg-accent/70 disabled:opacity-40"
-              >
-                <Text
-                  class={`text-xs font-medium ${opt().labelClass ?? "text-popover-foreground"}`}
-                >
-                  {opt().label}
-                </Text>
-                <Text
+          <Each of={slotIndices()} key={(slotIdx) => slotIdx}>
+            {(slotIdx) => {
+              const opt = () => props.options[slotIdx()];
+              return (
+                <Button
+                  testID={
+                    props.optionTestIDPrefix && opt()
+                      ? `${props.optionTestIDPrefix}-${opt()!.value}`
+                      : undefined
+                  }
+                  disabled={opt() ? Boolean(opt()!.disabled) : true}
+                  selected={Boolean(opt() && opt()!.value === props.value)}
+                  onPress={() => {
+                    const current = opt();
+                    if (!current || current.disabled) return;
+                    props.onChange(current.value);
+                    open.set(false);
+                  }}
                   class={
-                    opt().value === props.value
-                      ? "text-[11px] text-primary font-bold"
-                      : "text-[11px] opacity-0"
+                    opt()
+                      ? "flex-row items-center justify-between gap-3 rounded px-2.5 py-1.5 hover:bg-accent selected:bg-accent/70 disabled:opacity-40"
+                      : "hidden"
                   }
                 >
-                  ✓
-                </Text>
-              </Button>
-            )}
+                  <Text
+                    class={`text-xs font-medium ${opt()?.labelClass ?? "text-popover-foreground"}`}
+                  >
+                    {opt()?.label ?? ""}
+                  </Text>
+                  <Text
+                    class={
+                      opt() && opt()!.value === props.value
+                        ? "text-[11px] text-primary font-bold"
+                        : "text-[11px] opacity-0"
+                    }
+                  >
+                    ✓
+                  </Text>
+                </Button>
+              );
+            }}
           </Each>
         </View>
       </Overlay>
@@ -421,85 +450,86 @@ export function KeyValueTable(props: {
         <View class="w-7" />
       </View>
 
-      <Scroll class="flex-1">
-        <View class="flex-col gap-1.5 pb-2">
-          <View class={props.rows.length === 0 ? "py-4 px-2" : "hidden"}>
-            <Text class="text-xs text-muted-foreground">
-              {props.emptyHint ?? "No entries yet. Click + Add Row below."}
-            </Text>
-          </View>
-          <Each of={props.rows} key={(r) => r.id}>
-            {(row, index) => (
-              <View class="flex-row items-center gap-2 px-1">
-                <Checkbox
-                  testID={
-                    props.testIDPrefix
-                      ? `${props.testIDPrefix}-check-${index()}`
-                      : undefined
+      <View class={props.rows.length === 0 ? "flex-1 py-4 px-2" : "hidden"}>
+        <Text class="text-xs text-muted-foreground">
+          {props.emptyHint ?? "No entries yet. Click + Add Row below."}
+        </Text>
+      </View>
+
+      <List
+        bounces={false}
+        each={props.rows}
+        keyExtractor={(r) => r.id}
+        class={props.rows.length > 0 ? "flex-1" : "hidden"}
+        contentClass="gap-1.5 pb-2"
+      >
+        {(row, index) => (
+          <View class="flex-row items-center gap-2 px-1">
+            <Checkbox
+              testID={
+                props.testIDPrefix
+                  ? `${props.testIDPrefix}-check-${index()}`
+                  : undefined
+              }
+              checked={row().enabled}
+              onChange={({ checked }) =>
+                updateRow(row().id, { enabled: checked })
+              }
+              accessibilityLabel={`Toggle ${row().key || "row"}`}
+              indicatorClass="w-4 h-4 rounded border border-input bg-card items-center justify-center checked:bg-primary checked:border-primary"
+              indicator={
+                <Text
+                  class={
+                    row().enabled
+                      ? "text-[10px] font-bold text-primary-foreground"
+                      : "text-[10px] opacity-0"
                   }
-                  checked={row().enabled}
-                  onChange={({ checked }) =>
-                    updateRow(row().id, { enabled: checked })
-                  }
-                  accessibilityLabel={`Toggle ${row().key || "row"}`}
-                  indicatorClass="w-4 h-4 rounded border border-input bg-card items-center justify-center checked:bg-primary checked:border-primary"
-                  indicator={
-                    <Text
-                      class={
-                        row().enabled
-                          ? "text-[10px] font-bold text-primary-foreground"
-                          : "text-[10px] opacity-0"
-                      }
-                    >
-                      ✓
-                    </Text>
-                  }
-                />
-                <Input
-                  testID={
-                    props.testIDPrefix
-                      ? `${props.testIDPrefix}-key-${index()}`
-                      : undefined
-                  }
-                  value={row().key}
-                  placeholder={props.keyPlaceholder ?? "Key"}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  onChange={({ value }) => updateRow(row().id, { key: value })}
-                  class="flex-1 rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
-                />
-                <Input
-                  testID={
-                    props.testIDPrefix
-                      ? `${props.testIDPrefix}-value-${index()}`
-                      : undefined
-                  }
-                  value={row().value}
-                  placeholder={props.valuePlaceholder ?? "Value"}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  onChange={({ value }) =>
-                    updateRow(row().id, { value: value })
-                  }
-                  class="flex-1 rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
-                />
-                <Button
-                  testID={
-                    props.testIDPrefix
-                      ? `${props.testIDPrefix}-del-${index()}`
-                      : undefined
-                  }
-                  accessibilityLabel="Delete row"
-                  onPress={() => removeRow(row().id)}
-                  class="w-7 h-7 items-center justify-center rounded hover:bg-destructive/20"
                 >
-                  <Text class="text-xs text-muted-foreground">×</Text>
-                </Button>
-              </View>
-            )}
-          </Each>
-        </View>
-      </Scroll>
+                  ✓
+                </Text>
+              }
+            />
+            <Input
+              testID={
+                props.testIDPrefix
+                  ? `${props.testIDPrefix}-key-${index()}`
+                  : undefined
+              }
+              value={row().key}
+              placeholder={props.keyPlaceholder ?? "Key"}
+              autoCapitalize="none"
+              autoCorrect={false}
+              onChange={({ value }) => updateRow(row().id, { key: value })}
+              class="flex-1 rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
+            />
+            <Input
+              testID={
+                props.testIDPrefix
+                  ? `${props.testIDPrefix}-value-${index()}`
+                  : undefined
+              }
+              value={row().value}
+              placeholder={props.valuePlaceholder ?? "Value"}
+              autoCapitalize="none"
+              autoCorrect={false}
+              onChange={({ value }) => updateRow(row().id, { value: value })}
+              class="flex-1 rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
+            />
+            <Button
+              testID={
+                props.testIDPrefix
+                  ? `${props.testIDPrefix}-del-${index()}`
+                  : undefined
+              }
+              accessibilityLabel="Delete row"
+              onPress={() => removeRow(row().id)}
+              class="w-7 h-7 items-center justify-center rounded hover:bg-destructive/20"
+            >
+              <Text class="text-xs text-muted-foreground">×</Text>
+            </Button>
+          </View>
+        )}
+      </List>
 
       <View class="flex-row items-center pt-1">
         <AppButton

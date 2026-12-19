@@ -1,7 +1,8 @@
 import type { Environment, RequestDraft } from "../types/models";
 import { cloneRequestDraft } from "../types/models";
 
-const VAR_REGEX = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+const VAR_REGEX = /\{\{\s*([a-zA-Z0-9_.$-]+)\s*\}\}/g;
+const MAX_INTERPOLATION_DEPTH = 10;
 
 export function buildVariableMap(
   env: Environment | null | undefined,
@@ -9,11 +10,40 @@ export function buildVariableMap(
   const map: Record<string, string> = {};
   if (!env) return map;
   for (const v of env.variables) {
-    if (v.enabled && v.key.trim().length > 0) {
-      map[v.key.trim()] = v.value;
+    const key = v.key.trim();
+    if (v.enabled && key.length > 0) {
+      map[key] = v.value;
     }
   }
   return map;
+}
+
+function resolveWithCycleGuard(
+  input: string,
+  variables: Record<string, string>,
+  resolving: Set<string>,
+  depth: number,
+): string {
+  if (!input || input.indexOf("{{") === -1 || depth > MAX_INTERPOLATION_DEPTH) {
+    return input;
+  }
+  const re = new RegExp(VAR_REGEX.source, "g");
+  return input.replace(re, (match, name: string) => {
+    if (!Object.prototype.hasOwnProperty.call(variables, name)) {
+      return match;
+    }
+    if (resolving.has(name)) {
+      return match;
+    }
+    const val = variables[name];
+    if (val.indexOf("{{") === -1) {
+      return val;
+    }
+    resolving.add(name);
+    const expanded = resolveWithCycleGuard(val, variables, resolving, depth + 1);
+    resolving.delete(name);
+    return expanded;
+  });
 }
 
 export function interpolateString(
@@ -21,9 +51,7 @@ export function interpolateString(
   variables: Record<string, string>,
 ): string {
   if (!input || input.indexOf("{{") === -1) return input;
-  return input.replace(VAR_REGEX, (match, name: string) =>
-    Object.prototype.hasOwnProperty.call(variables, name) ? variables[name] : match,
-  );
+  return resolveWithCycleGuard(input, variables, new Set<string>(), 0);
 }
 
 export function findUnresolvedVariables(
@@ -32,11 +60,18 @@ export function findUnresolvedVariables(
 ): string[] {
   const missing: string[] = [];
   if (!input || input.indexOf("{{") === -1) return missing;
-  let m: RegExpExecArray | null;
+
+  const expanded = interpolateString(input, variables);
+  if (expanded.indexOf("{{") === -1) return missing;
+
   const re = new RegExp(VAR_REGEX.source, "g");
-  while ((m = re.exec(input)) !== null) {
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(expanded)) !== null) {
     const name = m[1];
-    if (!Object.prototype.hasOwnProperty.call(variables, name) && !missing.includes(name)) {
+    if (
+      !Object.prototype.hasOwnProperty.call(variables, name) &&
+      !missing.includes(name)
+    ) {
       missing.push(name);
     }
   }
@@ -78,7 +113,12 @@ export function interpolateDraft(
     formdata: cloned.body.formdata.map((r) => ({
       ...r,
       key: interpolateString(r.key, variables),
-      value: interpolateString(r.value, variables),
+      value:
+        r.type === "text" ? interpolateString(r.value, variables) : r.value,
+      fileName:
+        r.fileName !== undefined
+          ? interpolateString(r.fileName, variables)
+          : undefined,
     })),
   };
   return cloned;

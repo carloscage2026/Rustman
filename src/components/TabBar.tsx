@@ -1,6 +1,10 @@
 /**
- * Multi-tab request strip stub.
- * Owned by `request-response-ui-builder` in Phase 2.
+ * Multi-tab request strip for Rustman.
+ *
+ * macOS 13.7.8 safety:
+ * - Uses `<List horizontal>` (recycled cells) for dynamic tab list.
+ * - Uses CSS `hidden` class instead of `<If>` for dirty/loading indicators.
+ * - Zero CSS `transition-*` or `animate-*` classes.
  */
 
 import { List, Text, View } from "nsh";
@@ -14,34 +18,57 @@ export function TabBar() {
   return (
     <View
       testID="tab-bar"
-      class="flex-row items-center h-9 border-b border-border bg-sidebar px-1 gap-1"
+      class="flex-row items-center h-9 border-b border-border bg-sidebar px-1.5 gap-1"
     >
       <List
         horizontal
+        bounces={false}
         scrollbar={false}
         class="flex-1 h-9"
         each={ws.tabs()}
         keyExtractor={(t) => t.id}
       >
-        {(tab) => {
+        {(tab, index) => {
           const isActive = () => tab().id === ws.activeTabId();
+          const title = () => tab().draft.name.trim() || "Untitled Request";
           return (
             <View
-              class={`flex-row items-center gap-1.5 rounded-t border-t border-x px-2.5 h-8 mr-1 mt-1 ${
+              testID={`tab-item-${index()}`}
+              class={`flex-row items-center gap-1 rounded-t border-x px-2 h-8 mr-1 mt-1 ${
                 isActive()
-                  ? "bg-background border-border"
-                  : "bg-sidebar border-transparent hover:bg-sidebar-accent"
+                  ? "bg-background border-border border-t-2 border-t-primary"
+                  : "bg-sidebar border-transparent border-t hover:bg-sidebar-accent"
               }`}
             >
               <Button
+                testID={`tab-select-${index()}`}
+                accessibilityLabel={`Select tab ${title()}`}
+                selected={isActive()}
                 onPress={() => ws.selectTab(tab().id)}
-                class="flex-row items-center gap-1.5"
+                class="flex-row items-center gap-1.5 py-1 pr-1"
               >
                 <MethodBadge method={tab().draft.method} compact />
-                <Text class="text-xs text-foreground">
-                  {tab().draft.name || "Untitled"}
+                <Text
+                  class={`text-xs max-w-[152px] line-clamp-1 ${
+                    isActive()
+                      ? "font-medium text-foreground"
+                      : "text-muted-foreground"
+                  }`}
+                >
+                  {title()}
                 </Text>
                 <Text
+                  testID={`tab-loading-${index()}`}
+                  class={
+                    tab().loading
+                      ? "text-[10px] font-mono font-semibold text-amber-400"
+                      : "hidden"
+                  }
+                >
+                  …
+                </Text>
+                <Text
+                  testID={`tab-dirty-${index()}`}
                   class={
                     tab().dirty
                       ? "text-xs text-primary font-bold"
@@ -52,9 +79,10 @@ export function TabBar() {
                 </Text>
               </Button>
               <Button
-                accessibilityLabel={`Close ${tab().draft.name}`}
+                testID={`tab-close-${index()}`}
+                accessibilityLabel={`Close ${title()}`}
                 onPress={() => ws.closeTab(tab().id)}
-                class="px-1 rounded hover:bg-accent"
+                class="w-5 h-5 items-center justify-center rounded hover:bg-accent"
               >
                 <Text class="text-xs text-muted-foreground">×</Text>
               </Button>
@@ -63,11 +91,22 @@ export function TabBar() {
         }}
       </List>
 
+      <View class="w-[1px] h-4 bg-border mx-0.5" />
+
+      <Button
+        testID="tabbar-duplicate-btn"
+        accessibilityLabel="Duplicate Active Tab"
+        onPress={() => ws.duplicateTab(ws.activeTabId())}
+        class="h-7 px-2 items-center justify-center rounded hover:bg-accent active:bg-accent/80"
+      >
+        <Text class="text-[11px] font-medium text-muted-foreground">Dup</Text>
+      </Button>
+
       <Button
         testID="tabbar-new-btn"
         accessibilityLabel="New Request Tab"
         onPress={() => ws.newTab()}
-        class="w-7 h-7 items-center justify-center rounded hover:bg-accent"
+        class="w-7 h-7 items-center justify-center rounded hover:bg-accent active:bg-accent/80"
       >
         <Text class="text-sm font-bold text-foreground">+</Text>
       </Button>

@@ -1,0 +1,116 @@
+# Rustman
+
+A fast, native Postman-like API client built with **[Native Shell (nsh.dev)](https://nsh.dev)** (`nsh 0.8.1`).
+
+Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS engine—providing CORS-free native HTTP requests, local filesystem persistence, multi-tab request editing, collections, environments, and Postman v2.1 / cURL interoperability in a lightweight native desktop app.
+
+---
+
+## Features
+
+### HTTP Client Engine
+- **Methods:** `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS` (strictly omits request bodies on `GET`/`HEAD`).
+- **Bidirectional URL ↔ Query Params Sync:** Editing the URL updates the Params table and vice versa, preserving disabled parameters, hashes, duplicates, and `{{variable}}` templates.
+- **Custom Headers & Quick Presets:** Arbitrary CORS-free headers (`User-Agent`, `Cookie`, `Origin`, custom headers) plus one-click presets (`JSON`, `Accept */*`, `No-Cache`, `User-Agent`).
+- **Authentication:** `No Auth`, `Bearer Token`, `Basic Auth` (UTF-8 safe Base64), and `API Key` (injectable into Headers or Query Params), with secret visibility masking.
+- **Request Bodies:**
+  - `None`
+  - `Raw` (`JSON`, `Text`, `XML`, `HTML`) with **Beautify** and **Minify** JSON actions and inline syntax validation
+  - `x-www-form-urlencoded`
+  - `form-data` (multipart text fields + native file picker attachments via `Picker.pickFiles`)
+- **Execution Controls & Metrics:** Configurable timeout (`AbortSignal.timeout`), in-flight cancellation (`AbortController`), Follow Redirects toggle (`follow` vs `manual`), accurate latency (`ms`/`s`), UTF-8 byte size, status badge, final redirected URL, response headers, and comma-safe `Set-Cookie` parsing.
+- **Response Viewer:** Syntax-colored **Pretty** JSON/XML viewer (selectable text with Word Wrap toggle), **Raw**, **Headers** (with copy), **Cookies** (Name, Value, Domain/Path, Expires/Max-Age, Flags), and one-click Copy Body / Copy Headers.
+- **Variables & Interpolation:** Recursive `{{variable}}` interpolation across URL, Params, Headers, Auth, and Body with live resolved-URL preview and unresolved-variable warnings.
+- **cURL Import & Export:** Shell-aware cURL parser (`-X`, `-H`, `-d`/`--data*`/`--json`, `-F`, `-u`, `-L`, `-A`, `-b`, `-G`, `-I`, multiline continuations) and cURL generator with variable interpolation.
+
+### Local Persistence & Organization
+- **Dual Persistence:** Saves workspace data atomically under `~/.rustman` via native `fs/promises` (`${dataDir}`) on desktop, with seamless `Storage` fallback in headless test environments.
+- **Collections:** Nested folders & requests CRUD (create, rename, duplicate, delete), live search filter, active request tracking, and starter API examples out of the box.
+- **Postman Collection v2.1 Import & Export:** Full recursive import (paste JSON or pick `.json` file) and export (copy to clipboard or save to `~/.rustman/exports/`).
+- **Request History:** Automatically records sent requests (status, latency, byte size, errors, up to 200 entries) with 1-click replay, individual delete, and Clear History.
+- **Environments:** Multiple environments with active selector, quick variable preview popover in the Top Bar, inline variable editor, enable/disable toggles, and secret masking.
+
+### Desktop Ergonomics
+- Multi-tab request strip with dirty indicators, tab duplication, and resizable split panes (`Sidebar` | `Request` / `Response`).
+- Dark and Light themes (`#ff6c37` accent).
+- Keyboard shortcuts:
+  - `Cmd+Enter` — Send active request
+  - `Cmd+T` — New request tab
+  - `Cmd+W` — Close active tab
+  - `Cmd+S` — Save active request
+  - `Cmd+I` — Open Import dialog (cURL / Postman)
+
+---
+
+## Project Structure
+
+```text
+Rustman/
+├── App.tsx                                # Root workspace shell, split panes & keymap bindings
+├── App.test.tsx                           # End-to-end workspace smoke test (headless & macOS)
+├── nsh.json                               # NSH app manifest, dark/light theme & capabilities
+├── tsconfig.json                          # Extends generated .nsh/tsconfig.json
+└── src/
+    ├── types/
+    │   ├── models.ts                      # Domain models & immutable clone/factory helpers
+    │   └── contracts.ts                   # StoreAdapter, WorkspaceStore & WorkspaceContext
+    ├── engine/
+    │   ├── http.ts                        # Native CORS-free fetch execution, auth, body, timeout
+    │   ├── variables.ts                   # {{variable}} map, interpolation & unresolved checks
+    │   ├── url.ts                         # Bidirectional URL <-> Query Params sync
+    │   ├── curl.ts                        # Shell-aware cURL importer & exporter
+    │   ├── format.ts                      # JSON/XML formatters, JSON tokenizer & Set-Cookie parser
+    │   ├── index.ts                       # Engine barrel exports
+    │   └── engine.test.ts                 # 29 engine unit & mocked-fetch tests
+    ├── storage/
+    │   ├── adapter.ts                     # Dual fs/promises (${dataDir}) + Storage KV adapter
+    │   ├── postman.ts                     # Recursive Postman Collection v2.1 importer & exporter
+    │   ├── seed.ts                        # Starter APIs collection & Starter/Local environments
+    │   └── storage.test.ts                # 15 persistence, Postman v2.1 & store tests
+    ├── state/
+    │   └── workspace.ts                   # Reactive WorkspaceStore (signals, hydration, auto-save)
+    └── components/
+        ├── ui.tsx                         # Shared UI kit (DropdownMenu, ModalDialog, KeyValueTable, etc.)
+        ├── TopBar.tsx                     # Brand, Import/Export cURL, active env selector & theme toggle
+        ├── Sidebar.tsx                    # Collections tree, History list & Environments manager
+        ├── TabBar.tsx                     # Multi-tab strip with duplicate & new tab actions
+        ├── RequestBuilder.tsx             # Method/URL bar, Params, Auth, Headers, Body & Settings
+        ├── ResponseViewer.tsx             # Status/metrics bar, Pretty/Raw/Headers/Cookies tabs
+        ├── Modals.tsx                     # Import, Save Request, Export & Prompt modals
+        ├── RequestResponse.test.tsx       # 6 Request/Response UI integration tests
+        └── SidebarModals.test.tsx         # 5 TopBar/Sidebar/Modals UI integration tests
+```
+
+---
+
+## Commands
+
+Requires **[nsh 0.8.1+](https://nsh.dev)** installed (`nsh --version`).
+
+```bash
+# Run interactively on macOS with hot reload
+nsh run --target macos --window-size 1280x820
+
+# Type-check with TypeScript 7 (also refreshes .nsh/types)
+nsh check
+
+# Bundle app (dev / release bytecode)
+nsh build
+nsh build --release
+
+# Run all 56 automated headless tests
+nsh test
+
+# Run real native macOS window E2E test
+nsh test App.test.tsx --target macos
+
+# Package standalone macOS .app bundle (.nsh/out/Rustman.app)
+nsh package --target macos
+```
+
+---
+
+## Platform Notes
+
+- Persisted workspace data and exported files are stored in `~/.rustman` (`dataDir: "${homeDir}/.rustman"` in `nsh.json`).
+- All UI components are engineered to run cleanly on both macOS 14+ and macOS 13.7.x Ventura (`nsh 0.8.1`'s `nsh-macos-host`) by avoiding display-link animations, `NSView` teardown on interactive toggles, and rubber-band scroll bounce (`bounces={false}`).

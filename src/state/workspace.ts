@@ -24,8 +24,10 @@ import type {
   HistoryEntry,
   ImportModalMode,
   KeyValueRow,
+  PersistedWorkspaceSnapshot,
   PromptModalData,
   RequestDraft,
+  RequestExecutionError,
   RequestSubTab,
   RequestTab,
   ResponseSubTab,
@@ -39,38 +41,585 @@ import {
   createRequestTab,
 } from "../types/models";
 
+export const WORKSPACE_STORAGE_KEY = "workspace";
+export const WORKSPACE_SNAPSHOT_VERSION = 1;
+export const MAX_HISTORY_ENTRIES = 200;
+
+export interface WorkspaceStoreOptions {
+  /** Debounce delay in ms before writing persisted workspace state (default: 200). */
+  saveDebounceMs?: number;
+  /** Toast auto-dismiss duration in ms (default: 3200). */
+  toastDurationMs?: number;
+  /** Skip async hydration on startup (defaults to false). */
+  skipHydration?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Recursive Collection Tree Helpers (Pure / Immutable)
+// ---------------------------------------------------------------------------
+
+function findFirstRequestInFolders(
+  folders: CollectionFolder[],
+): { item: CollectionRequestItem; folderId: string } | null {
+  for (const folder of folders) {
+    if (folder.requests.length > 0) {
+      return { item: folder.requests[0], folderId: folder.id };
+    }
+    const nested = findFirstRequestInFolders(folder.folders);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function createInitialTabFromCollections(collections: Collection[]): RequestTab {
+  for (const col of collections) {
+    if (col.requests.length > 0) {
+      const first = col.requests[0];
+      return createRequestTab(cloneRequestDraft(first.draft), {
+        collectionId: col.id,
+        folderId: null,
+        savedRequestId: first.id,
+      });
+    }
+    const nested = findFirstRequestInFolders(col.folders);
+    if (nested) {
+      return createRequestTab(cloneRequestDraft(nested.item.draft), {
+        collectionId: col.id,
+        folderId: nested.folderId,
+        savedRequestId: nested.item.id,
+      });
+    }
+  }
+  return createRequestTab({
+    name: "Untitled Request",
+    method: "GET",
+    url: "",
+  });
+}
+
+function hasFolderId(folders: CollectionFolder[], folderId: string): boolean {
+  for (const folder of folders) {
+    if (folder.id === folderId) return true;
+    if (hasFolderId(folder.folders, folderId)) return true;
+  }
+  return false;
+}
+
+function insertFolderIntoTree(
+  folders: CollectionFolder[],
+  parentFolderId: string,
+  newFolder: CollectionFolder,
+): { folders: CollectionFolder[]; inserted: boolean } {
+  let inserted = false;
+  const next = folders.map((folder) => {
+    if (folder.id === parentFolderId) {
+      inserted = true;
+      return {
+        ...folder,
+        folders: [...folder.folders, newFolder],
+      };
+    }
+    const child = insertFolderIntoTree(folder.folders, parentFolderId, newFolder);
+    if (child.inserted) {
+      inserted = true;
+      return {
+        ...folder,
+        folders: child.folders,
+      };
+    }
+    return folder;
+  });
+  return { folders: inserted ? next : folders, inserted };
+}
+
+function renameFolderInTree(
+  folders: CollectionFolder[],
+  folderId: string,
+  newName: string,
+): { folders: CollectionFolder[]; updated: boolean } {
+  let updated = false;
+  const next = folders.map((folder) => {
+    if (folder.id === folderId) {
+      updated = true;
+      return { ...folder, name: newName };
+    }
+    const child = renameFolderInTree(folder.folders, folderId, newName);
+    if (child.updated) {
+      updated = true;
+      return { ...folder, folders: child.folders };
+    }
+    return folder;
+  });
+  return { folders: updated ? next : folders, updated };
+}
+
+function collectSubtreeIds(
+  folder: CollectionFolder,
+  folderIds: Set<string>,
+  requestIds: Set<string>,
+): void {
+  folderIds.add(folder.id);
+  for (const req of folder.requests) {
+    requestIds.add(req.id);
+  }
+  for (const sub of folder.folders) {
+    collectSubtreeIds(sub, folderIds, requestIds);
+  }
+}
+
+function deleteFolderFromTree(
+  folders: CollectionFolder[],
+  folderId: string,
+): {
+  folders: CollectionFolder[];
+  deleted: boolean;
+  removedFolderIds: Set<string>;
+  removedRequestIds: Set<string>;
+} {
+  const removedFolderIds = new Set<string>();
+  const removedRequestIds = new Set<string>();
+  let deleted = false;
+  const next: CollectionFolder[] = [];
+
+  for (const folder of folders) {
+    if (folder.id === folderId) {
+      deleted = true;
+      collectSubtreeIds(folder, removedFolderIds, removedRequestIds);
+      continue;
+    }
+    const child = deleteFolderFromTree(folder.folders, folderId);
+    if (child.deleted) {
+      deleted = true;
+      for (const id of child.removedFolderIds) removedFolderIds.add(id);
+      for (const id of child.removedRequestIds) removedRequestIds.add(id);
+      next.push({ ...folder, folders: child.folders });
+    } else {
+      next.push(folder);
+    }
+  }
+
+  return {
+    folders: deleted ? next : folders,
+    deleted,
+    removedFolderIds,
+    removedRequestIds,
+  };
+}
+
+function insertRequestIntoFolders(
+  folders: CollectionFolder[],
+  folderId: string,
+  item: CollectionRequestItem,
+): { folders: CollectionFolder[]; inserted: boolean } {
+  let inserted = false;
+  const next = folders.map((folder) => {
+    if (folder.id === folderId) {
+      inserted = true;
+      return {
+        ...folder,
+        requests: [...folder.requests, item],
+      };
+    }
+    const child = insertRequestIntoFolders(folder.folders, folderId, item);
+    if (child.inserted) {
+      inserted = true;
+      return { ...folder, folders: child.folders };
+    }
+    return folder;
+  });
+  return { folders: inserted ? next : folders, inserted };
+}
+
+function updateRequestInFolders(
+  folders: CollectionFolder[],
+  requestId: string,
+  updater: (item: CollectionRequestItem) => CollectionRequestItem,
+): { folders: CollectionFolder[]; updated: boolean } {
+  let updated = false;
+  const next = folders.map((folder) => {
+    let folderChanged = false;
+    const nextRequests = folder.requests.map((req) => {
+      if (req.id === requestId) {
+        updated = true;
+        folderChanged = true;
+        return updater(req);
+      }
+      return req;
+    });
+    if (folderChanged) {
+      return { ...folder, requests: nextRequests };
+    }
+    const child = updateRequestInFolders(folder.folders, requestId, updater);
+    if (child.updated) {
+      updated = true;
+      return { ...folder, folders: child.folders };
+    }
+    return folder;
+  });
+  return { folders: updated ? next : folders, updated };
+}
+
+function updateRequestInCollection(
+  col: Collection,
+  requestId: string,
+  updater: (item: CollectionRequestItem) => CollectionRequestItem,
+): { collection: Collection; updated: boolean } {
+  let updated = false;
+  const nextRequests = col.requests.map((req) => {
+    if (req.id === requestId) {
+      updated = true;
+      return updater(req);
+    }
+    return req;
+  });
+  if (updated) {
+    return {
+      collection: { ...col, requests: nextRequests, updatedAt: Date.now() },
+      updated: true,
+    };
+  }
+  const folderResult = updateRequestInFolders(col.folders, requestId, updater);
+  if (folderResult.updated) {
+    return {
+      collection: {
+        ...col,
+        folders: folderResult.folders,
+        updatedAt: Date.now(),
+      },
+      updated: true,
+    };
+  }
+  return { collection: col, updated: false };
+}
+
+function deleteRequestFromFolders(
+  folders: CollectionFolder[],
+  requestId: string,
+): { folders: CollectionFolder[]; deleted: boolean } {
+  let deleted = false;
+  const next = folders.map((folder) => {
+    const filtered = folder.requests.filter((r) => r.id !== requestId);
+    if (filtered.length !== folder.requests.length) {
+      deleted = true;
+      return { ...folder, requests: filtered };
+    }
+    const child = deleteRequestFromFolders(folder.folders, requestId);
+    if (child.deleted) {
+      deleted = true;
+      return { ...folder, folders: child.folders };
+    }
+    return folder;
+  });
+  return { folders: deleted ? next : folders, deleted };
+}
+
+function deleteRequestFromCollection(
+  col: Collection,
+  requestId: string,
+): { collection: Collection; deleted: boolean } {
+  const filteredRoot = col.requests.filter((r) => r.id !== requestId);
+  if (filteredRoot.length !== col.requests.length) {
+    return {
+      collection: { ...col, requests: filteredRoot, updatedAt: Date.now() },
+      deleted: true,
+    };
+  }
+  const folderResult = deleteRequestFromFolders(col.folders, requestId);
+  if (folderResult.deleted) {
+    return {
+      collection: {
+        ...col,
+        folders: folderResult.folders,
+        updatedAt: Date.now(),
+      },
+      deleted: true,
+    };
+  }
+  return { collection: col, deleted: false };
+}
+
+function duplicateRequestInList(
+  list: CollectionRequestItem[],
+  requestId: string,
+): { list: CollectionRequestItem[]; duplicated: CollectionRequestItem | null } {
+  const idx = list.findIndex((r) => r.id === requestId);
+  if (idx < 0) return { list, duplicated: null };
+  const orig = list[idx];
+  const copyName = `${orig.name} Copy`;
+  const copyDraft = { ...cloneRequestDraft(orig.draft, true), name: copyName };
+  const copyItem: CollectionRequestItem = {
+    id: createId("req"),
+    name: copyName,
+    draft: copyDraft,
+    updatedAt: Date.now(),
+  };
+  const next = [...list.slice(0, idx + 1), copyItem, ...list.slice(idx + 1)];
+  return { list: next, duplicated: copyItem };
+}
+
+function duplicateRequestInFolders(
+  folders: CollectionFolder[],
+  requestId: string,
+): { folders: CollectionFolder[]; duplicated: CollectionRequestItem | null } {
+  let duplicated: CollectionRequestItem | null = null;
+  const next = folders.map((folder) => {
+    if (duplicated) return folder;
+    const direct = duplicateRequestInList(folder.requests, requestId);
+    if (direct.duplicated) {
+      duplicated = direct.duplicated;
+      return { ...folder, requests: direct.list };
+    }
+    const child = duplicateRequestInFolders(folder.folders, requestId);
+    if (child.duplicated) {
+      duplicated = child.duplicated;
+      return { ...folder, folders: child.folders };
+    }
+    return folder;
+  });
+  return { folders: duplicated ? next : folders, duplicated };
+}
+
+function duplicateRequestInCollection(
+  col: Collection,
+  requestId: string,
+): { collection: Collection; duplicated: CollectionRequestItem | null } {
+  const direct = duplicateRequestInList(col.requests, requestId);
+  if (direct.duplicated) {
+    return {
+      collection: { ...col, requests: direct.list, updatedAt: Date.now() },
+      duplicated: direct.duplicated,
+    };
+  }
+  const nested = duplicateRequestInFolders(col.folders, requestId);
+  if (nested.duplicated) {
+    return {
+      collection: { ...col, folders: nested.folders, updatedAt: Date.now() },
+      duplicated: nested.duplicated,
+    };
+  }
+  return { collection: col, duplicated: null };
+}
+
+// ---------------------------------------------------------------------------
+// Persistence Sanitization & Normalization
+// ---------------------------------------------------------------------------
+
+function sanitizeFolderForPersist(folder: CollectionFolder): CollectionFolder {
+  return {
+    id: folder.id,
+    name: folder.name,
+    folders: folder.folders.map(sanitizeFolderForPersist),
+    requests: folder.requests.map((r) => ({
+      id: r.id,
+      name: r.name,
+      draft: cloneRequestDraft(r.draft, true),
+      updatedAt: r.updatedAt,
+    })),
+  };
+}
+
+function sanitizeCollectionForPersist(col: Collection): Collection {
+  return {
+    id: col.id,
+    name: col.name,
+    ...(col.description ? { description: col.description } : {}),
+    folders: col.folders.map(sanitizeFolderForPersist),
+    requests: col.requests.map((r) => ({
+      id: r.id,
+      name: r.name,
+      draft: cloneRequestDraft(r.draft, true),
+      updatedAt: r.updatedAt,
+    })),
+    createdAt: col.createdAt,
+    updatedAt: col.updatedAt,
+  };
+}
+
+function sanitizeHistoryEntryForPersist(entry: HistoryEntry): HistoryEntry {
+  return {
+    ...entry,
+    draft: cloneRequestDraft(entry.draft, true),
+  };
+}
+
+function normalizeDraft(raw: Partial<RequestDraft> | undefined): RequestDraft {
+  return createBlankRequestDraft(raw);
+}
+
+function normalizeFolder(raw: CollectionFolder): CollectionFolder {
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : createId("fld"),
+    name: typeof raw.name === "string" && raw.name ? raw.name : "Untitled Folder",
+    folders: Array.isArray(raw.folders) ? raw.folders.map(normalizeFolder) : [],
+    requests: Array.isArray(raw.requests)
+      ? raw.requests.map((r) => ({
+          id: typeof r.id === "string" && r.id ? r.id : createId("req"),
+          name:
+            typeof r.name === "string" && r.name
+              ? r.name
+              : r.draft?.name || "Untitled Request",
+          draft: normalizeDraft(r.draft),
+          updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now(),
+        }))
+      : [],
+  };
+}
+
+function normalizeCollection(raw: Collection): Collection {
+  const now = Date.now();
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : createId("col"),
+    name:
+      typeof raw.name === "string" && raw.name ? raw.name : "Untitled Collection",
+    ...(typeof raw.description === "string" && raw.description
+      ? { description: raw.description }
+      : {}),
+    folders: Array.isArray(raw.folders) ? raw.folders.map(normalizeFolder) : [],
+    requests: Array.isArray(raw.requests)
+      ? raw.requests.map((r) => ({
+          id: typeof r.id === "string" && r.id ? r.id : createId("req"),
+          name:
+            typeof r.name === "string" && r.name
+              ? r.name
+              : r.draft?.name || "Untitled Request",
+          draft: normalizeDraft(r.draft),
+          updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : now,
+        }))
+      : [],
+    createdAt: typeof raw.createdAt === "number" ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : now,
+  };
+}
+
+function normalizeHistoryEntry(raw: HistoryEntry): HistoryEntry {
+  const draft = normalizeDraft(raw.draft);
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : createId("hist"),
+    timestamp: typeof raw.timestamp === "number" ? raw.timestamp : Date.now(),
+    method: raw.method ?? draft.method,
+    url: typeof raw.url === "string" ? raw.url : draft.url,
+    resolvedUrl:
+      typeof raw.resolvedUrl === "string" ? raw.resolvedUrl : draft.url,
+    status: typeof raw.status === "number" ? raw.status : null,
+    statusText: typeof raw.statusText === "string" ? raw.statusText : "",
+    elapsedMs: typeof raw.elapsedMs === "number" ? raw.elapsedMs : 0,
+    sizeBytes: typeof raw.sizeBytes === "number" ? raw.sizeBytes : 0,
+    errorMessage: typeof raw.errorMessage === "string" ? raw.errorMessage : null,
+    draft,
+  };
+}
+
+function normalizeEnvironment(raw: Environment): Environment {
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : createId("env"),
+    name:
+      typeof raw.name === "string" && raw.name ? raw.name : "Untitled Environment",
+    variables: Array.isArray(raw.variables)
+      ? raw.variables.map((v) => ({
+          id: typeof v.id === "string" && v.id ? v.id : createId("var"),
+          key: typeof v.key === "string" ? v.key : "",
+          value: typeof v.value === "string" ? v.value : "",
+          enabled: v.enabled !== false,
+          secret: v.secret === true,
+        }))
+      : [],
+    updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
+  };
+}
+
+async function loadPersistedSnapshot(
+  adapter: StoreAdapter,
+): Promise<PersistedWorkspaceSnapshot | null> {
+  const snap = await adapter.readJson<Partial<PersistedWorkspaceSnapshot>>(
+    WORKSPACE_STORAGE_KEY,
+  );
+  if (snap && typeof snap === "object") {
+    const hasKnownField =
+      Array.isArray(snap.collections) ||
+      Array.isArray(snap.history) ||
+      Array.isArray(snap.environments) ||
+      snap.activeEnvId !== undefined;
+    if (hasKnownField) {
+      return {
+        version:
+          typeof snap.version === "number"
+            ? snap.version
+            : WORKSPACE_SNAPSHOT_VERSION,
+        collections: Array.isArray(snap.collections) ? snap.collections : [],
+        history: Array.isArray(snap.history) ? snap.history : [],
+        environments: Array.isArray(snap.environments) ? snap.environments : [],
+        activeEnvId:
+          typeof snap.activeEnvId === "string" ? snap.activeEnvId : null,
+      };
+    }
+  }
+
+  // Fallback compatibility if split keys exist from an earlier schema
+  const [cols, hist, envs] = await Promise.all([
+    adapter.readJson<Collection[]>("collections"),
+    adapter.readJson<HistoryEntry[]>("history"),
+    adapter.readJson<Environment[]>("environments"),
+  ]);
+  if (Array.isArray(cols) || Array.isArray(hist) || Array.isArray(envs)) {
+    return {
+      version: WORKSPACE_SNAPSHOT_VERSION,
+      collections: Array.isArray(cols) ? cols : [],
+      history: Array.isArray(hist) ? hist : [],
+      environments: Array.isArray(envs) ? envs : [],
+      activeEnvId:
+        Array.isArray(envs) && envs.length > 0 ? envs[0].id : null,
+    };
+  }
+
+  return null;
+}
+
+function errorStatusLabel(error: RequestExecutionError): string {
+  switch (error.kind) {
+    case "timeout":
+      return "Timeout";
+    case "aborted":
+      return "Cancelled";
+    case "invalid_url":
+      return "Invalid URL";
+    case "network":
+      return "Network Error";
+    default:
+      return "Error";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// WorkspaceStore Factory
+// ---------------------------------------------------------------------------
+
 /**
- * Creates the reactive WorkspaceStore.
- * Stub baseline — full persistence, folder tree CRUD, history capping, and
- * edge-case handling owned by `storage-builder`.
+ * Creates the reactive `WorkspaceStore` with:
+ * - Startup hydration from `StoreAdapter` (preserving first-launch seed data
+ *   when no persisted state exists, and honoring empty saved collections)
+ * - Debounced auto-save for all persistent mutations
+ * - Full recursive folder & request CRUD with linked tab synchronization
+ * - History recording (success + error entries) capped at 200 items
+ * - Multi-tab management, URL <-> Params sync, cURL & Postman v2.1 import/export
  */
 export function createWorkspaceStore(
   adapter: StoreAdapter = createStoreAdapter(),
+  options?: WorkspaceStoreOptions,
 ): WorkspaceStore {
+  const saveDebounceMs = Math.max(0, options?.saveDebounceMs ?? 200);
+  const toastDurationMs = Math.max(100, options?.toastDurationMs ?? 3200);
+
   const seedCols = createSeedCollections();
   const seedEnvs = createSeedEnvironments();
-  const firstTab = createRequestTab(
-    seedCols[0]?.requests[0]?.draft ?? {
-      name: "New Request",
-      method: "GET",
-      url: "https://jsonplaceholder.typicode.com/posts/1",
-    },
-    seedCols[0]?.requests[0]
-      ? {
-          collectionId: seedCols[0].id,
-          folderId: null,
-          savedRequestId: seedCols[0].requests[0].id,
-        }
-      : undefined,
-  );
+  const initialTab = createInitialTabFromCollections(seedCols);
 
-  const ready = signal(true);
+  const ready = signal(Boolean(options?.skipHydration));
   const collections = signal<Collection[]>(seedCols);
   const history = signal<HistoryEntry[]>([]);
   const environments = signal<Environment[]>(seedEnvs);
   const activeEnvId = signal<string | null>(seedEnvs[0]?.id ?? null);
-  const tabs = signal<RequestTab[]>([firstTab]);
-  const activeTabId = signal<string>(firstTab.id);
+  const tabs = signal<RequestTab[]>([initialTab]);
+  const activeTabId = signal<string>(initialTab.id);
 
   const sidebarSection = signal<SidebarSection>("collections");
   const sidebarSearch = signal("");
@@ -83,7 +632,10 @@ export function createWorkspaceStore(
   const toast = signal<ToastMessage | null>(null);
 
   const controllers = new Map<string, AbortController>();
+  const requestSeqByTab = new Map<string, number>();
   let toastTimer: number | undefined;
+  let saveTimer: number | undefined;
+  let hasUserMutations = false;
 
   const activeEnvironment = computed<Environment | null>(() => {
     const id = activeEnvId();
@@ -101,26 +653,124 @@ export function createWorkspaceStore(
     return list.find((t) => t.id === id) ?? list[0];
   });
 
-  function showToast(text: string, kind: "info" | "success" | "error" = "info"): void {
-    if (toastTimer !== undefined) clearTimeout(toastTimer);
+  function showToast(
+    text: string,
+    kind: "info" | "success" | "error" = "info",
+  ): void {
+    if (toastTimer !== undefined) {
+      clearTimeout(toastTimer);
+    }
     toast.set({ id: createId("toast"), text, kind });
     toastTimer = setTimeout(() => {
       toast.set(null);
       toastTimer = undefined;
-    }, 3200);
+    }, toastDurationMs);
   }
 
-  function updateTabById(tabId: string, fn: (tab: RequestTab) => RequestTab): void {
+  function buildSnapshot(): PersistedWorkspaceSnapshot {
+    return {
+      version: WORKSPACE_SNAPSHOT_VERSION,
+      collections: collections().map(sanitizeCollectionForPersist),
+      history: history()
+        .slice(0, MAX_HISTORY_ENTRIES)
+        .map(sanitizeHistoryEntryForPersist),
+      environments: environments().map((e) => ({
+        ...e,
+        variables: e.variables.map((v) => ({ ...v })),
+      })),
+      activeEnvId: activeEnvId(),
+    };
+  }
+
+  async function persistNow(): Promise<void> {
+    try {
+      await adapter.writeJson(WORKSPACE_STORAGE_KEY, buildSnapshot());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Failed to persist workspace: ${msg}`, "error");
+    }
+  }
+
+  function scheduleSave(): void {
+    hasUserMutations = true;
+    if (saveTimer !== undefined) {
+      clearTimeout(saveTimer);
+    }
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined;
+      void persistNow();
+    }, saveDebounceMs);
+  }
+
+  function updateTabById(
+    tabId: string,
+    fn: (tab: RequestTab) => RequestTab,
+  ): void {
     tabs.update((list) => list.map((t) => (t.id === tabId ? fn(t) : t)));
   }
 
-  function updateActiveDraft(updater: (draft: RequestDraft) => RequestDraft): void {
+  function updateActiveDraft(
+    updater: (draft: RequestDraft) => RequestDraft,
+  ): void {
     const id = activeTab().id;
     updateTabById(id, (tab) => ({
       ...tab,
       dirty: true,
       draft: updater(tab.draft),
     }));
+  }
+
+  function prependHistoryEntry(entry: HistoryEntry): void {
+    history.update((prev) => [entry, ...prev].slice(0, MAX_HISTORY_ENTRIES));
+    scheduleSave();
+  }
+
+  async function hydrateFromStorage(): Promise<void> {
+    try {
+      const loaded = await loadPersistedSnapshot(adapter);
+      if (loaded && !hasUserMutations) {
+        batch(() => {
+          const sanitizedCols = loaded.collections.map(normalizeCollection);
+          const sanitizedHist = loaded.history
+            .slice(0, MAX_HISTORY_ENTRIES)
+            .map(normalizeHistoryEntry);
+          const sanitizedEnvs = loaded.environments.map(normalizeEnvironment);
+          const validActiveEnvId =
+            loaded.activeEnvId &&
+            sanitizedEnvs.some((e) => e.id === loaded.activeEnvId)
+              ? loaded.activeEnvId
+              : null;
+
+          collections.set(sanitizedCols);
+          history.set(sanitizedHist);
+          environments.set(sanitizedEnvs);
+          activeEnvId.set(validActiveEnvId);
+
+          // If the initial seed tab has not been touched, load the first persisted request
+          const currentTabs = tabs();
+          if (
+            currentTabs.length === 1 &&
+            currentTabs[0].id === initialTab.id &&
+            !currentTabs[0].dirty &&
+            !currentTabs[0].loading &&
+            !currentTabs[0].response &&
+            !currentTabs[0].error
+          ) {
+            const hydratedTab = createInitialTabFromCollections(sanitizedCols);
+            tabs.set([hydratedTab]);
+            activeTabId.set(hydratedTab.id);
+          }
+        });
+      }
+    } catch {
+      // Keep starter seed defaults when storage cannot be read
+    } finally {
+      ready.set(true);
+    }
+  }
+
+  if (!options?.skipHydration) {
+    void hydrateFromStorage();
   }
 
   const store: WorkspaceStore = {
@@ -144,6 +794,10 @@ export function createWorkspaceStore(
     promptModalData,
     toast,
 
+    // -----------------------------------------------------------------------
+    // Tab actions
+    // -----------------------------------------------------------------------
+
     newTab(draft?: Partial<RequestDraft>): string {
       const t = createRequestTab(draft);
       batch(() => {
@@ -162,9 +816,12 @@ export function createWorkspaceStore(
     closeTab(tabId: string): void {
       const ctrl = controllers.get(tabId);
       if (ctrl) {
+        // Bump sequence so the aborted request will not update state after close
+        requestSeqByTab.set(tabId, (requestSeqByTab.get(tabId) ?? 0) + 1);
         ctrl.abort();
         controllers.delete(tabId);
       }
+
       const list = tabs();
       if (list.length <= 1) {
         const fresh = createRequestTab();
@@ -174,7 +831,10 @@ export function createWorkspaceStore(
         });
         return;
       }
+
       const idx = list.findIndex((t) => t.id === tabId);
+      if (idx < 0) return;
+
       const next = list.filter((t) => t.id !== tabId);
       batch(() => {
         tabs.set(next);
@@ -188,7 +848,12 @@ export function createWorkspaceStore(
     duplicateTab(tabId: string): string {
       const source = tabs().find((t) => t.id === tabId);
       const dup = createRequestTab(
-        source ? { ...cloneRequestDraft(source.draft), name: `${source.draft.name} Copy` } : undefined,
+        source
+          ? {
+              ...cloneRequestDraft(source.draft),
+              name: `${source.draft.name} Copy`,
+            }
+          : undefined,
       );
       batch(() => {
         tabs.update((list) => [...list, dup]);
@@ -227,65 +892,114 @@ export function createWorkspaceStore(
       responseWordWrap.update((v) => !v);
     },
 
+    // -----------------------------------------------------------------------
+    // HTTP Execution
+    // -----------------------------------------------------------------------
+
     async sendActiveRequest(): Promise<void> {
       const tab = activeTab();
       const tabId = tab.id;
+
+      // Cancel any prior in-flight request on this tab
       const existingCtrl = controllers.get(tabId);
-      if (existingCtrl) existingCtrl.abort();
+      const reqSeq = (requestSeqByTab.get(tabId) ?? 0) + 1;
+      requestSeqByTab.set(tabId, reqSeq);
+      if (existingCtrl) {
+        existingCtrl.abort();
+      }
 
       const ctrl = new AbortController();
       controllers.set(tabId, ctrl);
       const draftSnapshot = cloneRequestDraft(tab.draft);
       const vars = activeVariables();
+      const startedAt = Date.now();
 
       updateTabById(tabId, (t) => ({
         ...t,
         loading: true,
-        loadingStartedAt: Date.now(),
+        loadingStartedAt: startedAt,
         error: null,
       }));
 
-      const result = await executeHttpRequest(draftSnapshot, {
-        variables: vars,
-        signal: ctrl.signal,
-      });
+      let result: Awaited<ReturnType<typeof executeHttpRequest>>;
+      try {
+        result = await executeHttpRequest(draftSnapshot, {
+          variables: vars,
+          signal: ctrl.signal,
+        });
+      } catch (err) {
+        const elapsedMs = Math.max(0, Date.now() - startedAt);
+        const msg = err instanceof Error ? err.message : String(err);
+        result = {
+          ok: false,
+          resolvedUrl: draftSnapshot.url,
+          error: {
+            kind: ctrl.signal.aborted ? "aborted" : "unknown",
+            message: ctrl.signal.aborted ? "Request cancelled." : msg,
+            elapsedMs,
+            timestamp: Date.now(),
+          },
+        };
+      }
 
       if (controllers.get(tabId) === ctrl) {
         controllers.delete(tabId);
       }
 
+      // Drop stale result if superseded by a newer send or tab closure
+      if (requestSeqByTab.get(tabId) !== reqSeq) {
+        return;
+      }
+
+      const tabStillOpen = tabs().some((t) => t.id === tabId);
+
       batch(() => {
         if (result.ok) {
-          updateTabById(tabId, (t) => ({
-            ...t,
-            loading: false,
-            loadingStartedAt: null,
-            response: result.response,
-            error: null,
-          }));
-          history.update((prev) => [
-            {
-              id: createId("hist"),
-              timestamp: Date.now(),
-              method: draftSnapshot.method,
-              url: draftSnapshot.url,
-              resolvedUrl: result.resolvedUrl,
-              status: result.response.status,
-              statusText: result.response.statusText,
-              elapsedMs: result.response.elapsedMs,
-              sizeBytes: result.response.sizeBytes,
-              errorMessage: null,
-              draft: cloneRequestDraft(draftSnapshot, true),
-            },
-            ...prev.slice(0, 199),
-          ]);
+          if (tabStillOpen) {
+            updateTabById(tabId, (t) => ({
+              ...t,
+              loading: false,
+              loadingStartedAt: null,
+              response: result.response,
+              error: null,
+            }));
+          }
+          prependHistoryEntry({
+            id: createId("hist"),
+            timestamp: result.response.timestamp || Date.now(),
+            method: draftSnapshot.method,
+            url: draftSnapshot.url,
+            resolvedUrl: result.resolvedUrl,
+            status: result.response.status,
+            statusText: result.response.statusText,
+            elapsedMs: result.response.elapsedMs,
+            sizeBytes: result.response.sizeBytes,
+            errorMessage: null,
+            draft: cloneRequestDraft(draftSnapshot, true),
+          });
         } else {
-          updateTabById(tabId, (t) => ({
-            ...t,
-            loading: false,
-            loadingStartedAt: null,
-            error: result.error,
-          }));
+          if (tabStillOpen) {
+            updateTabById(tabId, (t) => ({
+              ...t,
+              loading: false,
+              loadingStartedAt: null,
+              response: null,
+              error: result.error,
+            }));
+          }
+          prependHistoryEntry({
+            id: createId("hist"),
+            timestamp: result.error.timestamp || Date.now(),
+            method: draftSnapshot.method,
+            url: draftSnapshot.url,
+            resolvedUrl: result.resolvedUrl,
+            status: null,
+            statusText: errorStatusLabel(result.error),
+            elapsedMs: result.error.elapsedMs,
+            sizeBytes: 0,
+            errorMessage: result.error.message,
+            draft: cloneRequestDraft(draftSnapshot, true),
+          });
         }
       });
     },
@@ -295,9 +1009,12 @@ export function createWorkspaceStore(
       const ctrl = controllers.get(tabId);
       if (ctrl) {
         ctrl.abort();
-        controllers.delete(tabId);
       }
     },
+
+    // -----------------------------------------------------------------------
+    // Collection, Recursive Folder & Saved Request CRUD
+    // -----------------------------------------------------------------------
 
     createCollection(name: string): Collection {
       const now = Date.now();
@@ -310,66 +1027,197 @@ export function createWorkspaceStore(
         updatedAt: now,
       };
       collections.update((list) => [...list, col]);
+      scheduleSave();
       return col;
     },
 
     renameCollection(collectionId: string, name: string): void {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      let changed = false;
       collections.update((list) =>
-        list.map((c) =>
-          c.id === collectionId
-            ? { ...c, name: name.trim() || c.name, updatedAt: Date.now() }
-            : c,
-        ),
+        list.map((c) => {
+          if (c.id !== collectionId) return c;
+          changed = true;
+          return { ...c, name: trimmed, updatedAt: Date.now() };
+        }),
       );
+      if (changed) scheduleSave();
     },
 
     deleteCollection(collectionId: string): void {
-      collections.update((list) => list.filter((c) => c.id !== collectionId));
+      const exists = collections().some((c) => c.id === collectionId);
+      if (!exists) return;
+      batch(() => {
+        collections.update((list) => list.filter((c) => c.id !== collectionId));
+        tabs.update((list) =>
+          list.map((t) =>
+            t.collectionId === collectionId
+              ? {
+                  ...t,
+                  collectionId: null,
+                  folderId: null,
+                  savedRequestId: null,
+                }
+              : t,
+          ),
+        );
+      });
+      scheduleSave();
     },
 
     createFolder(
       collectionId: string,
-      _parentFolderId: string | null,
+      parentFolderId: string | null,
       name: string,
     ): CollectionFolder | null {
+      const targetCol = collections().find((c) => c.id === collectionId);
+      if (!targetCol) return null;
+      if (
+        parentFolderId !== null &&
+        !hasFolderId(targetCol.folders, parentFolderId)
+      ) {
+        return null;
+      }
+
       const folder: CollectionFolder = {
         id: createId("fld"),
         name: name.trim() || "New Folder",
         folders: [],
         requests: [],
       };
+
+      let inserted = false;
       collections.update((list) =>
-        list.map((c) =>
-          c.id === collectionId
-            ? { ...c, folders: [...c.folders, folder], updatedAt: Date.now() }
-            : c,
-        ),
+        list.map((c) => {
+          if (c.id !== collectionId) return c;
+          if (parentFolderId === null) {
+            inserted = true;
+            return {
+              ...c,
+              folders: [...c.folders, folder],
+              updatedAt: Date.now(),
+            };
+          }
+          const res = insertFolderIntoTree(c.folders, parentFolderId, folder);
+          if (res.inserted) {
+            inserted = true;
+            return { ...c, folders: res.folders, updatedAt: Date.now() };
+          }
+          return c;
+        }),
       );
+
+      if (!inserted) return null;
+      scheduleSave();
       return folder;
     },
 
-    renameFolder(_collectionId: string, _folderId: string, _name: string): void {},
-    deleteFolder(_collectionId: string, _folderId: string): void {},
+    renameFolder(collectionId: string, folderId: string, name: string): void {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      let updated = false;
+      collections.update((list) =>
+        list.map((c) => {
+          if (c.id !== collectionId) return c;
+          const res = renameFolderInTree(c.folders, folderId, trimmed);
+          if (!res.updated) return c;
+          updated = true;
+          return { ...c, folders: res.folders, updatedAt: Date.now() };
+        }),
+      );
+      if (updated) scheduleSave();
+    },
+
+    deleteFolder(collectionId: string, folderId: string): void {
+      let deleted = false;
+      let removedFolders = new Set<string>();
+      let removedRequests = new Set<string>();
+
+      batch(() => {
+        collections.update((list) =>
+          list.map((c) => {
+            if (c.id !== collectionId) return c;
+            const res = deleteFolderFromTree(c.folders, folderId);
+            if (!res.deleted) return c;
+            deleted = true;
+            removedFolders = res.removedFolderIds;
+            removedRequests = res.removedRequestIds;
+            return { ...c, folders: res.folders, updatedAt: Date.now() };
+          }),
+        );
+
+        if (deleted) {
+          tabs.update((list) =>
+            list.map((t) => {
+              if (t.collectionId !== collectionId) return t;
+              const folderDeleted =
+                t.folderId !== null && removedFolders.has(t.folderId);
+              const reqDeleted =
+                t.savedRequestId !== null &&
+                removedRequests.has(t.savedRequestId);
+              if (folderDeleted || reqDeleted) {
+                return {
+                  ...t,
+                  collectionId: null,
+                  folderId: null,
+                  savedRequestId: null,
+                };
+              }
+              return t;
+            }),
+          );
+        }
+      });
+
+      if (deleted) scheduleSave();
+    },
 
     addRequestToCollection(
       collectionId: string,
-      _folderId: string | null,
+      folderId: string | null,
       draft?: RequestDraft,
     ): CollectionRequestItem | null {
-      const d = draft ? cloneRequestDraft(draft, true) : createBlankRequestDraft();
+      const targetCol = collections().find((c) => c.id === collectionId);
+      if (!targetCol) return null;
+      if (folderId !== null && !hasFolderId(targetCol.folders, folderId)) {
+        return null;
+      }
+
+      const cloned = draft
+        ? cloneRequestDraft(draft, true)
+        : createBlankRequestDraft();
+      const itemName = cloned.name.trim() || "Untitled Request";
       const item: CollectionRequestItem = {
         id: createId("req"),
-        name: d.name,
-        draft: d,
+        name: itemName,
+        draft: { ...cloned, name: itemName },
         updatedAt: Date.now(),
       };
+
+      let inserted = false;
       collections.update((list) =>
-        list.map((c) =>
-          c.id === collectionId
-            ? { ...c, requests: [...c.requests, item], updatedAt: Date.now() }
-            : c,
-        ),
+        list.map((c) => {
+          if (c.id !== collectionId) return c;
+          if (folderId === null) {
+            inserted = true;
+            return {
+              ...c,
+              requests: [...c.requests, item],
+              updatedAt: Date.now(),
+            };
+          }
+          const res = insertRequestIntoFolders(c.folders, folderId, item);
+          if (res.inserted) {
+            inserted = true;
+            return { ...c, folders: res.folders, updatedAt: Date.now() };
+          }
+          return c;
+        }),
       );
+
+      if (!inserted) return null;
+      scheduleSave();
       return item;
     },
 
@@ -379,9 +1227,23 @@ export function createWorkspaceStore(
       name: string,
     ): void {
       const tab = activeTab();
-      const savedDraft = { ...cloneRequestDraft(tab.draft, true), name: name.trim() || tab.draft.name };
-      const item = store.addRequestToCollection(collectionId, folderId, savedDraft);
-      if (item) {
+      const finalName =
+        name.trim() || tab.draft.name.trim() || "Untitled Request";
+      const savedDraft: RequestDraft = {
+        ...cloneRequestDraft(tab.draft, true),
+        name: finalName,
+      };
+      const item = store.addRequestToCollection(
+        collectionId,
+        folderId,
+        savedDraft,
+      );
+      if (!item) {
+        showToast("Could not save request: target collection not found", "error");
+        return;
+      }
+
+      batch(() => {
         updateTabById(tab.id, (t) => ({
           ...t,
           collectionId,
@@ -390,8 +1252,9 @@ export function createWorkspaceStore(
           dirty: false,
           draft: { ...t.draft, name: item.name },
         }));
-        showToast(`Saved "${item.name}"`, "success");
-      }
+        saveModalOpen.set(false);
+      });
+      showToast(`Saved "${item.name}"`, "success");
     },
 
     saveActiveTab(): void {
@@ -400,13 +1263,144 @@ export function createWorkspaceStore(
         saveModalOpen.set(true);
         return;
       }
-      updateTabById(tab.id, (t) => ({ ...t, dirty: false }));
-      showToast(`Saved "${tab.draft.name}"`, "success");
+
+      const targetCollectionId = tab.collectionId;
+      const targetRequestId = tab.savedRequestId;
+      const nextName = tab.draft.name.trim() || "Untitled Request";
+      const nextDraft: RequestDraft = {
+        ...cloneRequestDraft(tab.draft, true),
+        name: nextName,
+      };
+
+      let updated = false;
+      collections.update((list) =>
+        list.map((c) => {
+          if (c.id !== targetCollectionId) return c;
+          const res = updateRequestInCollection(c, targetRequestId, (existing) => ({
+            ...existing,
+            name: nextName,
+            draft: nextDraft,
+            updatedAt: Date.now(),
+          }));
+          if (res.updated) {
+            updated = true;
+            return res.collection;
+          }
+          return c;
+        }),
+      );
+
+      if (!updated) {
+        // Linked collection or saved item no longer exists: unlink and prompt Save As
+        batch(() => {
+          updateTabById(tab.id, (t) => ({
+            ...t,
+            collectionId: null,
+            folderId: null,
+            savedRequestId: null,
+          }));
+          saveModalOpen.set(true);
+        });
+        return;
+      }
+
+      updateTabById(tab.id, (t) => ({
+        ...t,
+        dirty: false,
+        draft: { ...t.draft, name: nextName },
+      }));
+      scheduleSave();
+      showToast(`Saved "${nextName}"`, "success");
     },
 
-    renameCollectionRequest(_collectionId: string, _requestId: string, _name: string): void {},
-    deleteCollectionRequest(_collectionId: string, _requestId: string): void {},
-    duplicateCollectionRequest(_collectionId: string, _requestId: string): void {},
+    renameCollectionRequest(
+      collectionId: string,
+      requestId: string,
+      name: string,
+    ): void {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      let updated = false;
+
+      batch(() => {
+        collections.update((list) =>
+          list.map((c) => {
+            if (c.id !== collectionId) return c;
+            const res = updateRequestInCollection(c, requestId, (item) => ({
+              ...item,
+              name: trimmed,
+              draft: { ...item.draft, name: trimmed },
+              updatedAt: Date.now(),
+            }));
+            if (res.updated) {
+              updated = true;
+              return res.collection;
+            }
+            return c;
+          }),
+        );
+
+        if (updated) {
+          tabs.update((list) =>
+            list.map((t) =>
+              t.savedRequestId === requestId
+                ? { ...t, draft: { ...t.draft, name: trimmed } }
+                : t,
+            ),
+          );
+        }
+      });
+
+      if (updated) scheduleSave();
+    },
+
+    deleteCollectionRequest(collectionId: string, requestId: string): void {
+      let deleted = false;
+      batch(() => {
+        collections.update((list) =>
+          list.map((c) => {
+            if (c.id !== collectionId) return c;
+            const res = deleteRequestFromCollection(c, requestId);
+            if (res.deleted) {
+              deleted = true;
+              return res.collection;
+            }
+            return c;
+          }),
+        );
+        if (deleted) {
+          tabs.update((list) =>
+            list.map((t) =>
+              t.savedRequestId === requestId
+                ? {
+                    ...t,
+                    collectionId: null,
+                    folderId: null,
+                    savedRequestId: null,
+                  }
+                : t,
+            ),
+          );
+        }
+      });
+      if (deleted) scheduleSave();
+    },
+
+    duplicateCollectionRequest(collectionId: string, requestId: string): void {
+      let duplicated = false;
+      collections.update((list) =>
+        list.map((c) => {
+          if (c.id !== collectionId) return c;
+          const res = duplicateRequestInCollection(c, requestId);
+          if (res.duplicated) {
+            duplicated = true;
+            return res.collection;
+          }
+          return c;
+        }),
+      );
+      if (duplicated) scheduleSave();
+    },
 
     openCollectionRequest(
       collectionId: string,
@@ -429,15 +1423,28 @@ export function createWorkspaceStore(
       });
     },
 
+    // -----------------------------------------------------------------------
+    // Postman v2.1 & cURL Import / Export
+    // -----------------------------------------------------------------------
+
     importPostmanJson(jsonText: string) {
       try {
-        const { collection, requestCount } = importPostmanCollectionV21(jsonText);
+        const { collection, requestCount } =
+          importPostmanCollectionV21(jsonText);
         collections.update((list) => [...list, collection]);
+        scheduleSave();
+        showToast(
+          `Imported "${collection.name}" (${requestCount} ${requestCount === 1 ? "request" : "requests"})`,
+          "success",
+        );
         return { ok: true as const, collection, requestCount };
       } catch (err) {
         return {
           ok: false as const,
-          error: err instanceof Error ? err.message : "Failed to import Postman JSON",
+          error:
+            err instanceof Error
+              ? err.message
+              : "Failed to import Postman JSON",
         };
       }
     },
@@ -465,20 +1472,40 @@ export function createWorkspaceStore(
       return generateCurlCommand(activeTab().draft, activeVariables());
     },
 
+    // -----------------------------------------------------------------------
+    // History actions
+    // -----------------------------------------------------------------------
+
     openHistoryEntry(entry: HistoryEntry): void {
       store.newTab(cloneRequestDraft(entry.draft));
     },
 
     deleteHistoryEntry(entryId: string): void {
+      const prevLen = history().length;
       history.update((list) => list.filter((h) => h.id !== entryId));
+      if (history().length !== prevLen) {
+        scheduleSave();
+      }
     },
 
     clearHistory(): void {
+      if (history().length === 0) return;
       history.set([]);
+      scheduleSave();
     },
 
+    // -----------------------------------------------------------------------
+    // Environment actions
+    // -----------------------------------------------------------------------
+
     setActiveEnvId(envId: string | null): void {
-      activeEnvId.set(envId);
+      const nextId =
+        envId !== null && environments().some((e) => e.id === envId)
+          ? envId
+          : null;
+      if (activeEnvId() === nextId) return;
+      activeEnvId.set(nextId);
+      scheduleSave();
     },
 
     createEnvironment(name: string): Environment {
@@ -489,33 +1516,52 @@ export function createWorkspaceStore(
         updatedAt: Date.now(),
       };
       environments.update((list) => [...list, env]);
+      scheduleSave();
       return env;
     },
 
     renameEnvironment(envId: string, name: string): void {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      let updated = false;
       environments.update((list) =>
-        list.map((e) =>
-          e.id === envId
-            ? { ...e, name: name.trim() || e.name, updatedAt: Date.now() }
-            : e,
-        ),
+        list.map((e) => {
+          if (e.id !== envId) return e;
+          updated = true;
+          return { ...e, name: trimmed, updatedAt: Date.now() };
+        }),
       );
+      if (updated) scheduleSave();
     },
 
     deleteEnvironment(envId: string): void {
-      environments.update((list) => list.filter((e) => e.id !== envId));
-      if (activeEnvId() === envId) {
-        activeEnvId.set(null);
-      }
+      const exists = environments().some((e) => e.id === envId);
+      if (!exists) return;
+      batch(() => {
+        environments.update((list) => list.filter((e) => e.id !== envId));
+        if (activeEnvId() === envId) {
+          activeEnvId.set(null);
+        }
+      });
+      scheduleSave();
     },
 
     setEnvironmentVariables(envId: string, variables: EnvVariable[]): void {
+      let updated = false;
+      const clonedVars = variables.map((v) => ({ ...v }));
       environments.update((list) =>
-        list.map((e) =>
-          e.id === envId ? { ...e, variables, updatedAt: Date.now() } : e,
-        ),
+        list.map((e) => {
+          if (e.id !== envId) return e;
+          updated = true;
+          return { ...e, variables: clonedVars, updatedAt: Date.now() };
+        }),
       );
+      if (updated) scheduleSave();
     },
+
+    // -----------------------------------------------------------------------
+    // Sidebar / Modal / Toast / Data File Export actions
+    // -----------------------------------------------------------------------
 
     setSidebarSection(section: SidebarSection): void {
       sidebarSection.set(section);
@@ -568,7 +1614,10 @@ export function createWorkspaceStore(
       toast.set(null);
     },
 
-    async saveToDataFile(filename: string, content: string): Promise<string | null> {
+    async saveToDataFile(
+      filename: string,
+      content: string,
+    ): Promise<string | null> {
       return adapter.writeTextFile(filename, content);
     },
   };
