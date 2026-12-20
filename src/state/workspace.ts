@@ -18,6 +18,7 @@ import {
 } from "../storage/postman";
 import { createSeedCollections, createSeedEnvironments } from "../storage/seed";
 import type { StoreAdapter, WorkspaceStore } from "../types/contracts";
+import type { MigrationExecutionResult } from "../types/migration";
 import type {
   Collection,
   CollectionFolder,
@@ -749,6 +750,7 @@ export function createWorkspaceStore(
   const responseWordWrap = signal(true);
   const importModalOpen = signal(false);
   const importModalMode = signal<ImportModalMode>("curl");
+  const migrationWizardOpen = signal(false);
   const saveModalOpen = signal(false);
   const exportModalData = signal<ExportModalData | null>(null);
   const promptModalData = signal<PromptModalData | null>(null);
@@ -959,6 +961,7 @@ export function createWorkspaceStore(
     responseWordWrap,
     importModalOpen,
     importModalMode,
+    migrationWizardOpen,
     saveModalOpen,
     exportModalData,
     promptModalData,
@@ -2036,6 +2039,69 @@ export function createWorkspaceStore(
 
     closeImportModal(): void {
       importModalOpen.set(false);
+    },
+
+    openMigrationWizard(): void {
+      migrationWizardOpen.set(true);
+    },
+
+    closeMigrationWizard(): void {
+      migrationWizardOpen.set(false);
+    },
+
+    applyMigrationResult(result: MigrationExecutionResult): void {
+      const nextCols = result.nextCollections.map(normalizeCollection);
+      const nextEnvs = result.nextEnvironments.map(normalizeEnvironment);
+      const nextGlobals = normalizeEnvVarList(result.nextGlobals);
+      const nextHist = result.nextHistory
+        .slice(0, MAX_HISTORY_ENTRIES)
+        .map(normalizeHistoryEntry);
+      const nextEnvId =
+        result.nextActiveEnvId !== null &&
+        nextEnvs.some((e) => e.id === result.nextActiveEnvId)
+          ? result.nextActiveEnvId
+          : null;
+
+      batch(() => {
+        collections.set(nextCols);
+        environments.set(nextEnvs);
+        globals.set(nextGlobals);
+        history.set(nextHist);
+        activeEnvId.set(nextEnvId);
+      });
+      scheduleSave();
+
+      const r = result.report;
+      const colChanged =
+        r.collections.imported +
+        r.collections.overwritten +
+        r.collections.renamed;
+      const envChanged =
+        r.environments.imported +
+        r.environments.overwritten +
+        r.environments.renamed;
+      const globalChanged = r.globals.imported + r.globals.overwritten;
+      const histChanged = r.history.imported;
+      const parts: string[] = [];
+      if (colChanged > 0) {
+        parts.push(`${colChanged} collection${colChanged === 1 ? "" : "s"}`);
+      }
+      if (envChanged > 0) {
+        parts.push(`${envChanged} env${envChanged === 1 ? "" : "s"}`);
+      }
+      if (globalChanged > 0) {
+        parts.push(
+          `${globalChanged} global${globalChanged === 1 ? "" : "s"}`,
+        );
+      }
+      if (histChanged > 0) {
+        parts.push(`${histChanged} history`);
+      }
+      const summary =
+        parts.length > 0
+          ? `Migrated ${parts.join(", ")} from Postman`
+          : "Postman migration completed (no new items imported)";
+      showToast(summary, parts.length > 0 ? "success" : "info");
     },
 
     openSaveModal(): void {

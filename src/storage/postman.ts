@@ -109,11 +109,11 @@ interface PostmanDocument {
   variable?: unknown;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function toStringOrEmpty(value: unknown): string {
+export function toStringOrEmpty(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") {
     return String(value);
@@ -121,7 +121,7 @@ function toStringOrEmpty(value: unknown): string {
   return "";
 }
 
-function extractDescription(desc: unknown): string {
+export function extractDescription(desc: unknown): string {
   if (typeof desc === "string") return desc;
   if (isPlainObject(desc)) {
     const obj = desc as PostmanDescriptionObject;
@@ -130,7 +130,7 @@ function extractDescription(desc: unknown): string {
   return "";
 }
 
-function normalizeHttpMethod(raw: unknown): HttpMethod {
+export function normalizeHttpMethod(raw: unknown): HttpMethod {
   if (typeof raw === "string") {
     const upper = raw.trim().toUpperCase();
     if (VALID_HTTP_METHODS.has(upper)) {
@@ -144,7 +144,7 @@ function normalizeHttpMethod(raw: unknown): HttpMethod {
  * Reads Postman auth parameter lists (v2.1 array of `{ key, value }`) as well
  * as v2.0 plain object maps (`{ token: "..." }`).
  */
-function readAuthParams(raw: unknown): Record<string, string> {
+export function readAuthParams(raw: unknown): Record<string, string> {
   const result: Record<string, string> = {};
   if (Array.isArray(raw)) {
     for (const entry of raw) {
@@ -165,9 +165,10 @@ function readAuthParams(raw: unknown): Record<string, string> {
   return result;
 }
 
-function parsePostmanAuth(
+export function parsePostmanAuth(
   raw: unknown,
   inherited?: AuthConfig,
+  onWarning?: (message: string) => void,
 ): AuthConfig {
   if (!isPlainObject(raw)) {
     return inherited ? { ...inherited } : createDefaultAuth();
@@ -215,10 +216,13 @@ function parsePostmanAuth(
   }
 
   // Unsupported Postman auth types (oauth2, awsv4, digest, etc.) fall back cleanly
+  if (onWarning) {
+    onWarning(`Unsupported auth type "${authType}" defaulted to none`);
+  }
   return createDefaultAuth();
 }
 
-function parsePostmanHeaders(raw: unknown): KeyValueRow[] {
+export function parsePostmanHeaders(raw: unknown): KeyValueRow[] {
   if (Array.isArray(raw)) {
     const rows: KeyValueRow[] = [];
     for (const entry of raw) {
@@ -295,7 +299,7 @@ function buildUrlFromPostmanObject(obj: PostmanUrlObject): string {
   return out;
 }
 
-function parsePostmanUrl(raw: unknown): { url: string; params: KeyValueRow[] } {
+export function parsePostmanUrl(raw: unknown): { url: string; params: KeyValueRow[] } {
   if (typeof raw === "string") {
     const url = raw.trim();
     return {
@@ -349,7 +353,7 @@ function parsePostmanUrl(raw: unknown): { url: string; params: KeyValueRow[] } {
   };
 }
 
-function inferRawBodyLanguage(
+export function inferRawBodyLanguage(
   explicitLang: unknown,
   rawText: string,
   headers: KeyValueRow[],
@@ -393,7 +397,11 @@ function extractBasename(pathStr: string): string {
   return leaf || pathStr;
 }
 
-function parsePostmanBody(raw: unknown, headers: KeyValueRow[]): BodyConfig {
+export function parsePostmanBody(
+  raw: unknown,
+  headers: KeyValueRow[],
+  onWarning?: (message: string) => void,
+): BodyConfig {
   if (!isPlainObject(raw)) {
     return createDefaultBody();
   }
@@ -502,10 +510,14 @@ function parsePostmanBody(raw: unknown, headers: KeyValueRow[]): BodyConfig {
     };
   }
 
+  if (mode && mode !== "none" && onWarning) {
+    onWarning(`Unsupported body mode "${mode}" defaulted to none`);
+  }
+
   return createDefaultBody();
 }
 
-function parsePostmanEvents(raw: unknown): ScriptConfig {
+export function parsePostmanEvents(raw: unknown): ScriptConfig {
   const scripts = createDefaultScripts();
   if (!Array.isArray(raw)) return scripts;
 
@@ -539,7 +551,7 @@ function parsePostmanEvents(raw: unknown): ScriptConfig {
   return scripts;
 }
 
-function parsePostmanVariables(raw: unknown): EnvVariable[] {
+export function parsePostmanVariables(raw: unknown): EnvVariable[] {
   if (!Array.isArray(raw)) return [];
   const out: EnvVariable[] = [];
   for (const entry of raw) {
@@ -601,6 +613,7 @@ function parsePostmanRequestItem(
   entry: PostmanItem,
   inheritedAuth: AuthConfig | undefined,
   now: number,
+  onWarning?: (message: string) => void,
 ): CollectionRequestItem {
   const rawReq = entry.request;
   const reqObj: PostmanRequestObject =
@@ -610,24 +623,33 @@ function parsePostmanRequestItem(
         ? (rawReq as PostmanRequestObject)
         : {};
 
+  const itemName =
+    toStringOrEmpty(entry.name).trim() ||
+    (typeof reqObj.url === "string" ? reqObj.url.trim() : "") ||
+    "Untitled Request";
+
+  const scopedWarn = onWarning
+    ? (msg: string) => onWarning(`Request "${itemName}": ${msg}`)
+    : undefined;
+
   const method = normalizeHttpMethod(reqObj.method);
   const { url, params } = parsePostmanUrl(reqObj.url);
   const headers = parsePostmanHeaders(reqObj.header);
-  const auth = parsePostmanAuth(reqObj.auth ?? entry.auth, inheritedAuth);
-  const body = parsePostmanBody(reqObj.body, headers);
+  const auth = parsePostmanAuth(reqObj.auth ?? entry.auth, inheritedAuth, scopedWarn);
+  const body = parsePostmanBody(reqObj.body, headers, scopedWarn);
   const scripts = parsePostmanEvents(entry.event);
 
-  const itemName =
+  const finalName =
     toStringOrEmpty(entry.name).trim() ||
     url ||
     "Untitled Request";
 
   return {
     id: createId("req"),
-    name: itemName,
+    name: finalName,
     updatedAt: now,
     draft: createBlankRequestDraft({
-      name: itemName,
+      name: finalName,
       method,
       url,
       params,
@@ -643,6 +665,7 @@ function parseItemList(
   items: unknown[],
   inheritedAuth: AuthConfig | undefined,
   now: number,
+  onWarning?: (message: string) => void,
 ): {
   folders: CollectionFolder[];
   requests: CollectionRequestItem[];
@@ -657,26 +680,104 @@ function parseItemList(
     const entry = rawEntry as PostmanItem;
 
     if (Array.isArray(entry.item)) {
+      const folderName = toStringOrEmpty(entry.name).trim() || "Untitled Folder";
+      const folderWarn = onWarning
+        ? (msg: string) => onWarning(`Folder "${folderName}": ${msg}`)
+        : undefined;
       const folderAuth = entry.auth
-        ? parsePostmanAuth(entry.auth, inheritedAuth)
+        ? parsePostmanAuth(entry.auth, inheritedAuth, folderWarn)
         : inheritedAuth;
-      const child = parseItemList(entry.item, folderAuth, now);
+      const child = parseItemList(entry.item, folderAuth, now, onWarning);
       const folderScripts = parsePostmanEvents(entry.event);
       folders.push({
         id: createId("fld"),
-        name: toStringOrEmpty(entry.name).trim() || "Untitled Folder",
+        name: folderName,
         folders: child.folders,
         requests: child.requests,
         scripts: folderScripts,
       });
       requestCount += child.requestCount;
     } else if (entry.request !== undefined && entry.request !== null) {
-      requests.push(parsePostmanRequestItem(entry, inheritedAuth, now));
+      requests.push(parsePostmanRequestItem(entry, inheritedAuth, now, onWarning));
       requestCount += 1;
     }
   }
 
   return { folders, requests, requestCount };
+}
+
+/**
+ * Parses an already-decoded Postman Collection v2.0 / v2.1 object into a
+ * Rustman `Collection`, optionally reporting non-fatal conversion warnings.
+ */
+export function parsePostmanCollectionV2Object(
+  parsed: Record<string, unknown>,
+  options?: { onWarning?: (message: string) => void },
+): {
+  collection: Collection;
+  requestCount: number;
+  format: "v2.1" | "v2.0";
+} {
+  const doc = parsed as PostmanDocument;
+  if (!isPlainObject(doc.info) || typeof doc.info.name !== "string" || !doc.info.name.trim()) {
+    throw new Error("Invalid Postman Collection v2.1 JSON: missing info.name");
+  }
+
+  let format: "v2.1" | "v2.0" = "v2.1";
+  if (doc.info.schema !== undefined) {
+    if (typeof doc.info.schema !== "string") {
+      throw new Error(
+        "Invalid Postman Collection v2.1 JSON: info.schema must be a string",
+      );
+    }
+    const lowerSchema = doc.info.schema.toLowerCase();
+    if (lowerSchema.includes("/v1.") || lowerSchema.includes("collection/v1")) {
+      throw new Error(
+        "Unsupported Postman Collection v1 format; please export as Collection v2.1",
+      );
+    }
+    if (lowerSchema.includes("/v2.0") || lowerSchema.includes("v2.0.")) {
+      format = "v2.0";
+    }
+  }
+
+  if (doc.item !== undefined && !Array.isArray(doc.item)) {
+    throw new Error(
+      "Invalid Postman Collection v2.1 JSON: 'item' must be an array",
+    );
+  }
+
+  const now = Date.now();
+  const onWarning = options?.onWarning;
+  const collectionAuth = doc.auth
+    ? parsePostmanAuth(doc.auth, undefined, onWarning)
+    : undefined;
+  const { folders, requests, requestCount } = parseItemList(
+    Array.isArray(doc.item) ? doc.item : [],
+    collectionAuth,
+    now,
+    onWarning,
+  );
+
+  const description = extractDescription(doc.info.description);
+  const collectionScripts = parsePostmanEvents(doc.event);
+  const collectionVariables = parsePostmanVariables(doc.variable);
+
+  return {
+    collection: {
+      id: createId("col"),
+      name: doc.info.name.trim(),
+      ...(description ? { description } : {}),
+      folders,
+      requests,
+      scripts: collectionScripts,
+      variables: collectionVariables,
+      createdAt: now,
+      updatedAt: now,
+    },
+    requestCount,
+    format,
+  };
 }
 
 /**
@@ -705,57 +806,8 @@ export function importPostmanCollectionV21(jsonText: string): {
     );
   }
 
-  const doc = parsed as PostmanDocument;
-  if (!isPlainObject(doc.info) || typeof doc.info.name !== "string" || !doc.info.name.trim()) {
-    throw new Error("Invalid Postman Collection v2.1 JSON: missing info.name");
-  }
-
-  if (doc.info.schema !== undefined) {
-    if (typeof doc.info.schema !== "string") {
-      throw new Error(
-        "Invalid Postman Collection v2.1 JSON: info.schema must be a string",
-      );
-    }
-    const lowerSchema = doc.info.schema.toLowerCase();
-    if (lowerSchema.includes("/v1.") || lowerSchema.includes("collection/v1")) {
-      throw new Error(
-        "Unsupported Postman Collection v1 format; please export as Collection v2.1",
-      );
-    }
-  }
-
-  if (doc.item !== undefined && !Array.isArray(doc.item)) {
-    throw new Error(
-      "Invalid Postman Collection v2.1 JSON: 'item' must be an array",
-    );
-  }
-
-  const now = Date.now();
-  const collectionAuth = doc.auth ? parsePostmanAuth(doc.auth) : undefined;
-  const { folders, requests, requestCount } = parseItemList(
-    Array.isArray(doc.item) ? doc.item : [],
-    collectionAuth,
-    now,
-  );
-
-  const description = extractDescription(doc.info.description);
-  const collectionScripts = parsePostmanEvents(doc.event);
-  const collectionVariables = parsePostmanVariables(doc.variable);
-
-  return {
-    collection: {
-      id: createId("col"),
-      name: doc.info.name.trim(),
-      ...(description ? { description } : {}),
-      folders,
-      requests,
-      scripts: collectionScripts,
-      variables: collectionVariables,
-      createdAt: now,
-      updatedAt: now,
-    },
-    requestCount,
-  };
+  const { collection, requestCount } = parsePostmanCollectionV2Object(parsed);
+  return { collection, requestCount };
 }
 
 // ---------------------------------------------------------------------------

@@ -23,6 +23,7 @@ import { useWorkspace } from "../types/contracts";
 import type { CollectionFolder, ImportModalMode } from "../types/models";
 import type { DropdownOption } from "./ui";
 import { AppButton, DropdownMenu, ModalDialog, Visible } from "./ui";
+import { MigrationWizardModal } from "./MigrationWizardModal";
 
 const ROOT_FOLDER_VALUE = "__root__";
 const NO_COLLECTION_VALUE = "__none__";
@@ -471,6 +472,22 @@ export function Modals() {
             }}
             class="h-44 rounded border border-input bg-background p-2.5 text-xs font-mono text-foreground"
           />
+
+          <View class="flex-row items-center justify-between gap-2 rounded border border-primary/30 bg-primary/10 px-2.5 py-2">
+            <Text class="text-[11px] text-foreground flex-1">
+              Migrating multiple collections, environments, globals, or a Postman backup?
+            </Text>
+            <AppButton
+              testID="import-open-migration-wizard-btn"
+              label="Open Migration Wizard →"
+              variant="secondary"
+              size="xs"
+              onPress={() => {
+                ws.closeImportModal();
+                ws.openMigrationWizard();
+              }}
+            />
+          </View>
         </Visible>
 
         {/* Status Note */}
@@ -780,6 +797,11 @@ export function Modals() {
           />
         </View>
       </ModalDialog>
+
+      {/* ------------------------------------------------------------------- */}
+      {/* 5. POSTMAN ONE-CLICK MIGRATION WIZARD                               */}
+      {/* ------------------------------------------------------------------- */}
+      <MigrationWizardModal />
     </>
   );
 }

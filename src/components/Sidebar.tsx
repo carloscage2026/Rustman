@@ -696,6 +696,14 @@ export function Sidebar() {
           </Text>
           <View class="flex-row items-center gap-1">
             <AppButton
+              testID="sidebar-migrate-postman-btn"
+              label="Migrate"
+              variant="ghost"
+              size="xs"
+              accessibilityLabel="Migrate from Postman"
+              onPress={() => ws.openMigrationWizard()}
+            />
+            <AppButton
               testID="sidebar-import-postman-btn"
               label="Import"
               variant="ghost"
@@ -729,12 +737,18 @@ export function Sidebar() {
               ? "Try a different search filter."
               : "Create a collection or import a Postman v2.1 JSON file."}
           </Text>
-          <View class={normalizedQuery() ? "hidden" : "pt-1"}>
+          <View class={normalizedQuery() ? "hidden" : "flex-row items-center gap-1.5 pt-1"}>
             <AppButton
               label="+ Create Collection"
               variant="primary"
               size="xs"
               onPress={promptNewCollection}
+            />
+            <AppButton
+              label="Migrate from Postman"
+              variant="secondary"
+              size="xs"
+              onPress={() => ws.openMigrationWizard()}
             />
           </View>
         </View>

@@ -124,6 +124,14 @@ export function TopBar() {
         />
 
         <AppButton
+          testID="topbar-migrate-btn"
+          label="Migrate"
+          variant="secondary"
+          size="xs"
+          onPress={() => ws.openMigrationWizard()}
+        />
+
+        <AppButton
           testID="topbar-export-curl-btn"
           label="Export cURL"
           variant="ghost"

@@ -5,6 +5,7 @@
  */
 
 import { context } from "nsh";
+import type { MigrationExecutionResult } from "./migration";
 import type {
   Collection,
   CollectionFolder,
@@ -58,6 +59,7 @@ export interface WorkspaceStore {
   responseWordWrap(): boolean;
   importModalOpen(): boolean;
   importModalMode(): ImportModalMode;
+  migrationWizardOpen(): boolean;
   saveModalOpen(): boolean;
   exportModalData(): ExportModalData | null;
   promptModalData(): PromptModalData | null;
@@ -159,6 +161,9 @@ export interface WorkspaceStore {
   setSidebarSearch(query: string): void;
   openImportModal(mode?: ImportModalMode): void;
   closeImportModal(): void;
+  openMigrationWizard(): void;
+  closeMigrationWizard(): void;
+  applyMigrationResult(result: MigrationExecutionResult): void;
   openSaveModal(): void;
   closeSaveModal(): void;
   openExportModal(data: ExportModalData): void;

@@ -1,8 +1,8 @@
 {
   "name": "Rustman",
   "id": "com.rustman.app",
-  "version": "1.0.0",
-  "build": 1,
+  "version": "1.1.0",
+  "build": 2,
   "icon": "assets/icon.png",
   "dataDir": "${homeDir}/.rustman",
   "appearance": "dark",
@@ -85,7 +85,12 @@
       "hosts": ["*"]
     },
     "fs": {
-      "read": ["${dataDir}"],
+      "read": [
+        "${dataDir}",
+        "${homeDir}/Library/Application Support/Postman",
+        "${homeDir}/AppData/Roaming/Postman",
+        "${homeDir}/.config/Postman"
+      ],
       "write": ["${dataDir}"]
     },
     "clipboard": true,
