@@ -8,13 +8,15 @@
 
 import { ErrorBoundary, keymap, mount, Text, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { ConsoleDrawer, StatusBar } from "./src/components/ConsoleDrawer";
 import { Modals } from "./src/components/Modals";
 import { RequestBuilder } from "./src/components/RequestBuilder";
 import { ResponseViewer } from "./src/components/ResponseViewer";
+import { ScopeInspector } from "./src/components/ScopeInspector";
 import { Sidebar } from "./src/components/Sidebar";
 import { TabBar } from "./src/components/TabBar";
 import { TopBar } from "./src/components/TopBar";
-import { AppButton, ToastBanner } from "./src/components/ui";
+import { AppButton, ToastBanner, Visible } from "./src/components/ui";
 import { setupSystemTray } from "./src/desktop/tray";
 import { createWorkspaceStore } from "./src/state/workspace";
 import { WorkspaceContext } from "./src/types/contracts";
@@ -45,6 +47,9 @@ function WorkspaceShell() {
       "mod+i": () => {
         ws.openImportModal("curl");
       },
+      "mod+alt+c": () => {
+        ws.toggleConsole();
+      },
     },
     { when: "always" },
   );
@@ -70,24 +75,50 @@ function WorkspaceShell() {
             <ResizablePanel minSize={480}>
               <View class="flex-col flex-1 bg-background">
                 <TabBar />
-                <View class="flex-1">
-                  <ResizablePanelGroup
-                    axis="vertical"
-                    handleClass="bg-border hover:bg-primary/60"
-                    class="flex-1"
+                <View class="flex-col flex-1">
+                  <Visible
+                    when={ws.scopeInspector() === null}
+                    testID="workspace-request-pane"
+                    class="flex-col flex-1"
                   >
-                    <ResizablePanel size={340} minSize={200}>
-                      <RequestBuilder />
-                    </ResizablePanel>
-                    <ResizablePanel minSize={180}>
-                      <ResponseViewer />
-                    </ResizablePanel>
-                  </ResizablePanelGroup>
+                    <ResizablePanelGroup
+                      axis="vertical"
+                      handleClass="bg-border hover:bg-primary/60"
+                      class="flex-1"
+                    >
+                      <ResizablePanel size={340} minSize={200}>
+                        <RequestBuilder />
+                      </ResizablePanel>
+                      <ResizablePanel minSize={180}>
+                        <ResponseViewer />
+                      </ResizablePanel>
+                    </ResizablePanelGroup>
+                  </Visible>
+                  <Visible
+                    when={ws.scopeInspector() !== null}
+                    testID="workspace-scope-inspector-pane"
+                    class="flex-col flex-1"
+                  >
+                    <ScopeInspector />
+                  </Visible>
                 </View>
               </View>
             </ResizablePanel>
           </ResizablePanelGroup>
         </View>
+
+        {/* Collapsible Postman-style Console Drawer (persistent view for macOS 13 safety) */}
+        <View
+          class={
+            ws.consoleOpen()
+              ? "h-[240px] flex-col"
+              : "hidden"
+          }
+        >
+          <ConsoleDrawer />
+        </View>
+
+        <StatusBar />
 
         <Modals />
         <ToastBanner />

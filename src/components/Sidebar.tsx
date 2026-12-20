@@ -30,8 +30,10 @@ import type {
   Environment,
   HistoryEntry,
 } from "../types/models";
-import { createEnvVariable } from "../types/models";
+import { createEnvVariable, hasAnyScript } from "../types/models";
 import { AppButton, MethodBadge, statusBadgeClasses, Visible } from "./ui";
+
+const GLOBALS_TARGET_ID = "__globals__";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -340,6 +342,8 @@ export function Sidebar() {
             ws.showToast(`Renamed collection to "${name}"`, "success");
           },
         });
+      } else if (action === "scripts") {
+        ws.openScopeInspector({ kind: "collection", collectionId: col.id });
       } else if (action === "export") {
         const json = ws.exportCollectionAsPostman(col.id);
         if (!json) {
@@ -388,6 +392,12 @@ export function Sidebar() {
             ws.renameFolder(collectionId, folder.id, name);
             ws.showToast(`Renamed folder to "${name}"`, "success");
           },
+        });
+      } else if (action === "scripts") {
+        ws.openScopeInspector({
+          kind: "folder",
+          collectionId,
+          folderId: folder.id,
         });
       } else if (action === "delete") {
         ws.deleteFolder(collectionId, folder.id);
@@ -455,7 +465,12 @@ export function Sidebar() {
     );
   });
 
+  const isEditingGlobals = computed(
+    () => selectedEnvId() === GLOBALS_TARGET_ID,
+  );
+
   const selectedEnv = computed<Environment | null>(() => {
+    if (isEditingGlobals()) return null;
     const envs = ws.environments();
     const chosenId = selectedEnvId();
     if (chosenId) {
@@ -466,9 +481,18 @@ export function Sidebar() {
   });
 
   const visibleEnvVars = computed<EnvVariable[]>(() => {
+    const q = normalizedQuery();
+    if (isEditingGlobals()) {
+      const list = ws.globals();
+      if (!q) return list;
+      return list.filter(
+        (v) =>
+          v.key.toLowerCase().includes(q) ||
+          (!v.secret && v.value.toLowerCase().includes(q)),
+      );
+    }
     const env = selectedEnv();
     if (!env) return [];
-    const q = normalizedQuery();
     if (!q || env.name.toLowerCase().includes(q)) {
       return env.variables;
     }
@@ -509,6 +533,13 @@ export function Sidebar() {
   }
 
   function addVariableToSelectedEnv() {
+    if (isEditingGlobals()) {
+      ws.setGlobalVariables([
+        ...ws.globals(),
+        createEnvVariable("", "", true, false),
+      ]);
+      return;
+    }
     const env = selectedEnv();
     if (!env) return;
     const nextVar = createEnvVariable("", "", true, false);
@@ -516,6 +547,12 @@ export function Sidebar() {
   }
 
   function updateEnvVar(varId: string, patch: Partial<EnvVariable>) {
+    if (isEditingGlobals()) {
+      ws.setGlobalVariables(
+        ws.globals().map((v) => (v.id === varId ? { ...v, ...patch } : v)),
+      );
+      return;
+    }
     const env = selectedEnv();
     if (!env) return;
     ws.setEnvironmentVariables(
@@ -525,6 +562,10 @@ export function Sidebar() {
   }
 
   function deleteEnvVar(varId: string) {
+    if (isEditingGlobals()) {
+      ws.setGlobalVariables(ws.globals().filter((v) => v.id !== varId));
+      return;
+    }
     const env = selectedEnv();
     if (!env) return;
     ws.setEnvironmentVariables(
@@ -749,6 +790,28 @@ export function Sidebar() {
                     <Text class="text-xs font-semibold text-foreground flex-1 line-clamp-1">
                       {colRow()?.collection.name ?? ""}
                     </Text>
+                    <View
+                      class={
+                        hasAnyScript(colRow()?.collection.scripts)
+                          ? "rounded bg-emerald-500/15 px-1"
+                          : "hidden"
+                      }
+                    >
+                      <Text class="text-[9px] font-mono font-bold text-emerald-400">
+                        S
+                      </Text>
+                    </View>
+                    <View
+                      class={
+                        (colRow()?.collection.variables?.length ?? 0) > 0
+                          ? "rounded bg-amber-500/15 px-1"
+                          : "hidden"
+                      }
+                    >
+                      <Text class="text-[9px] font-mono font-bold text-amber-400">
+                        V
+                      </Text>
+                    </View>
                     <View class="rounded bg-muted px-1.5 py-0.5">
                       <Text class="text-[10px] font-mono text-muted-foreground">
                         {String(colRow()?.requestCount ?? 0)}
@@ -817,6 +880,17 @@ export function Sidebar() {
                     <Text class="text-xs font-medium text-sidebar-foreground flex-1 line-clamp-1">
                       {fldRow()?.folder.name ?? ""}
                     </Text>
+                    <View
+                      class={
+                        hasAnyScript(fldRow()?.folder.scripts)
+                          ? "rounded bg-emerald-500/15 px-1"
+                          : "hidden"
+                      }
+                    >
+                      <Text class="text-[9px] font-mono font-bold text-emerald-400">
+                        S
+                      </Text>
+                    </View>
                     <Text class="text-[10px] font-mono text-muted-foreground">
                       {String(fldRow()?.requestCount ?? 0)}
                     </Text>
@@ -951,6 +1025,15 @@ export function Sidebar() {
                 <Text class="text-xs text-popover-foreground">New Folder</Text>
               </Button>
               <Button
+                testID="col-action-scripts"
+                onPress={() => handleMenuAction("scripts")}
+                class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+              >
+                <Text class="text-xs text-popover-foreground">
+                  Scripts & Variables
+                </Text>
+              </Button>
+              <Button
                 testID="col-action-rename"
                 onPress={() => handleMenuAction("rename")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
@@ -999,6 +1082,13 @@ export function Sidebar() {
                 <Text class="text-xs text-popover-foreground">
                   New Subfolder
                 </Text>
+              </Button>
+              <Button
+                testID="fld-action-scripts"
+                onPress={() => handleMenuAction("scripts")}
+                class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+              >
+                <Text class="text-xs text-popover-foreground">Scripts</Text>
               </Button>
               <Button
                 testID="fld-action-rename"
@@ -1201,6 +1291,32 @@ export function Sidebar() {
             />
           </View>
 
+          {/* Pinned Globals selector */}
+          <View class="px-1.5 pt-1.5">
+            <Button
+              testID="env-select-globals"
+              accessibilityLabel="Edit global variables"
+              onPress={() => selectedEnvId.set(GLOBALS_TARGET_ID)}
+              class={`flex-row items-center justify-between rounded border px-2 py-1.5 ${
+                isEditingGlobals()
+                  ? "bg-card border-primary/50"
+                  : "bg-card/50 border-border/60 hover:bg-sidebar-accent"
+              }`}
+            >
+              <View class="flex-row items-center gap-1.5">
+                <Text class="text-[10px] font-mono font-bold text-sky-400">
+                  G
+                </Text>
+                <Text class="text-xs font-semibold text-foreground">
+                  Globals
+                </Text>
+              </View>
+              <Text class="text-[10px] font-mono text-muted-foreground">
+                {String(ws.globals().length)}
+              </Text>
+            </Button>
+          </View>
+
           <View
             testID="env-empty-state"
             class={
@@ -1332,9 +1448,11 @@ export function Sidebar() {
           <View class="flex-row items-center justify-between px-2.5 py-1.5 border-b border-border/60 bg-card/30">
             <View class="flex-row items-center gap-1.5 flex-1">
               <Text class="text-[11px] font-semibold text-foreground line-clamp-1">
-                {selectedEnv()
-                  ? `${selectedEnv()!.name} Variables`
-                  : "Variables"}
+                {isEditingGlobals()
+                  ? "Global Variables"
+                  : selectedEnv()
+                    ? `${selectedEnv()!.name} Variables`
+                    : "Variables"}
               </Text>
             </View>
             <AppButton
@@ -1342,7 +1460,7 @@ export function Sidebar() {
               label="+ Var"
               variant="secondary"
               size="xs"
-              disabled={!selectedEnv()}
+              disabled={!isEditingGlobals() && !selectedEnv()}
               onPress={addVariableToSelectedEnv}
             />
           </View>
@@ -1350,13 +1468,14 @@ export function Sidebar() {
           <View
             testID="env-vars-empty-state"
             class={
-              !selectedEnv() || visibleEnvVars().length === 0
+              (!isEditingGlobals() && !selectedEnv()) ||
+              visibleEnvVars().length === 0
                 ? "flex-1 items-center justify-center p-4 gap-1"
                 : "hidden"
             }
           >
             <Text class="text-xs text-muted-foreground text-center">
-              {!selectedEnv()
+              {!isEditingGlobals() && !selectedEnv()
                 ? "Select or create an environment to edit variables."
                 : "No variables yet. Click + Var to add one."}
             </Text>
@@ -1368,7 +1487,10 @@ export function Sidebar() {
             each={visibleEnvVars()}
             keyExtractor={(v) => v.id}
             class={
-              selectedEnv() && visibleEnvVars().length > 0 ? "flex-1" : "hidden"
+              (isEditingGlobals() || Boolean(selectedEnv())) &&
+              visibleEnvVars().length > 0
+                ? "flex-1"
+                : "hidden"
             }
             contentClass="p-1.5 gap-1.5"
           >

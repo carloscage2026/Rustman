@@ -1,12 +1,16 @@
 import { batch, computed, signal } from "nsh";
 import {
   applyQueryParamsToUrl,
+  applyScopeMutations,
+  buildLayeredVariableMap,
   buildVariableMap,
-  executeHttpRequest,
+  executeRequestWithScripts,
   generateCurlCommand,
+  hasScopeMutations,
   parseCurlCommand,
   parseQueryParamsFromUrl,
 } from "../engine";
+import type { ScriptChainEntry } from "../engine";
 import { createStoreAdapter } from "../storage/adapter";
 import {
   exportPostmanCollectionV21,
@@ -18,6 +22,7 @@ import type {
   Collection,
   CollectionFolder,
   CollectionRequestItem,
+  ConsoleEntry,
   EnvVariable,
   Environment,
   ExportModalData,
@@ -31,19 +36,25 @@ import type {
   RequestSubTab,
   RequestTab,
   ResponseSubTab,
+  ScopeInspectorTarget,
+  ScriptConfig,
+  ScriptErrorEntry,
   SidebarSection,
   ToastMessage,
 } from "../types/models";
 import {
   cloneRequestDraft,
   createBlankRequestDraft,
+  createDefaultScripts,
   createId,
   createRequestTab,
+  ensureScripts,
 } from "../types/models";
 
 export const WORKSPACE_STORAGE_KEY = "workspace";
-export const WORKSPACE_SNAPSHOT_VERSION = 1;
+export const WORKSPACE_SNAPSHOT_VERSION = 2;
 export const MAX_HISTORY_ENTRIES = 200;
+export const MAX_CONSOLE_ENTRIES = 500;
 
 export interface WorkspaceStoreOptions {
   /** Debounce delay in ms before writing persisted workspace state (default: 200). */
@@ -103,6 +114,91 @@ function hasFolderId(folders: CollectionFolder[], folderId: string): boolean {
     if (hasFolderId(folder.folders, folderId)) return true;
   }
   return false;
+}
+
+function findFolderAncestorPath(
+  folders: CollectionFolder[],
+  targetFolderId: string,
+  trail: CollectionFolder[] = [],
+): CollectionFolder[] | null {
+  for (const folder of folders) {
+    const nextTrail = [...trail, folder];
+    if (folder.id === targetFolderId) return nextTrail;
+    const found = findFolderAncestorPath(folder.folders, targetFolderId, nextTrail);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findRequestAncestorPath(
+  folders: CollectionFolder[],
+  targetRequestId: string,
+  trail: CollectionFolder[] = [],
+): CollectionFolder[] | null {
+  for (const folder of folders) {
+    const nextTrail = [...trail, folder];
+    if (folder.requests.some((r) => r.id === targetRequestId)) return nextTrail;
+    const found = findRequestAncestorPath(folder.folders, targetRequestId, nextTrail);
+    if (found) return found;
+  }
+  return null;
+}
+
+export interface ResolvedScopeChain {
+  collection: Collection | null;
+  ancestorFolders: CollectionFolder[];
+}
+
+export function resolveRequestScopeChain(
+  collections: Collection[],
+  collectionId: string | null,
+  folderId: string | null,
+  savedRequestId: string | null,
+): ResolvedScopeChain {
+  if (!collectionId) {
+    return { collection: null, ancestorFolders: [] };
+  }
+  const col = collections.find((c) => c.id === collectionId) ?? null;
+  if (!col) {
+    return { collection: null, ancestorFolders: [] };
+  }
+  if (folderId) {
+    const byFolder = findFolderAncestorPath(col.folders, folderId);
+    if (byFolder) {
+      return { collection: col, ancestorFolders: byFolder };
+    }
+  }
+  if (savedRequestId) {
+    if (col.requests.some((r) => r.id === savedRequestId)) {
+      return { collection: col, ancestorFolders: [] };
+    }
+    const byReq = findRequestAncestorPath(col.folders, savedRequestId);
+    if (byReq) {
+      return { collection: col, ancestorFolders: byReq };
+    }
+  }
+  return { collection: col, ancestorFolders: [] };
+}
+
+function updateFolderInTree(
+  folders: CollectionFolder[],
+  folderId: string,
+  updater: (folder: CollectionFolder) => CollectionFolder,
+): { folders: CollectionFolder[]; updated: boolean } {
+  let updated = false;
+  const next = folders.map((folder) => {
+    if (folder.id === folderId) {
+      updated = true;
+      return updater(folder);
+    }
+    const child = updateFolderInTree(folder.folders, folderId, updater);
+    if (child.updated) {
+      updated = true;
+      return { ...folder, folders: child.folders };
+    }
+    return folder;
+  });
+  return { folders: updated ? next : folders, updated };
 }
 
 function insertFolderIntoTree(
@@ -415,6 +511,7 @@ function sanitizeFolderForPersist(folder: CollectionFolder): CollectionFolder {
       draft: cloneRequestDraft(r.draft, true),
       updatedAt: r.updatedAt,
     })),
+    scripts: ensureScripts(folder.scripts),
   };
 }
 
@@ -430,6 +527,8 @@ function sanitizeCollectionForPersist(col: Collection): Collection {
       draft: cloneRequestDraft(r.draft, true),
       updatedAt: r.updatedAt,
     })),
+    scripts: ensureScripts(col.scripts),
+    variables: (col.variables ?? []).map((v) => ({ ...v })),
     createdAt: col.createdAt,
     updatedAt: col.updatedAt,
   };
@@ -444,6 +543,20 @@ function sanitizeHistoryEntryForPersist(entry: HistoryEntry): HistoryEntry {
 
 function normalizeDraft(raw: Partial<RequestDraft> | undefined): RequestDraft {
   return createBlankRequestDraft(raw);
+}
+
+function normalizeEnvVarList(raw: unknown): EnvVariable[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((v) => {
+    const item = v as Partial<EnvVariable>;
+    return {
+      id: typeof item.id === "string" && item.id ? item.id : createId("var"),
+      key: typeof item.key === "string" ? item.key : "",
+      value: typeof item.value === "string" ? item.value : "",
+      enabled: item.enabled !== false,
+      secret: item.secret === true,
+    };
+  });
 }
 
 function normalizeFolder(raw: CollectionFolder): CollectionFolder {
@@ -462,6 +575,7 @@ function normalizeFolder(raw: CollectionFolder): CollectionFolder {
           updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now(),
         }))
       : [],
+    scripts: ensureScripts(raw.scripts),
   };
 }
 
@@ -486,6 +600,8 @@ function normalizeCollection(raw: Collection): Collection {
           updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : now,
         }))
       : [],
+    scripts: ensureScripts(raw.scripts),
+    variables: normalizeEnvVarList(raw.variables),
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : now,
   };
@@ -538,6 +654,7 @@ async function loadPersistedSnapshot(
       Array.isArray(snap.collections) ||
       Array.isArray(snap.history) ||
       Array.isArray(snap.environments) ||
+      Array.isArray(snap.globals) ||
       snap.activeEnvId !== undefined;
     if (hasKnownField) {
       return {
@@ -550,6 +667,7 @@ async function loadPersistedSnapshot(
         environments: Array.isArray(snap.environments) ? snap.environments : [],
         activeEnvId:
           typeof snap.activeEnvId === "string" ? snap.activeEnvId : null,
+        globals: Array.isArray(snap.globals) ? snap.globals : [],
       };
     }
   }
@@ -618,6 +736,11 @@ export function createWorkspaceStore(
   const history = signal<HistoryEntry[]>([]);
   const environments = signal<Environment[]>(seedEnvs);
   const activeEnvId = signal<string | null>(seedEnvs[0]?.id ?? null);
+  const globals = signal<EnvVariable[]>([]);
+  const scopeInspector = signal<ScopeInspectorTarget | null>(null);
+  const consoleOpen = signal(false);
+  const consoleEntries = signal<ConsoleEntry[]>([]);
+  const consoleUnreadErrors = signal(0);
   const tabs = signal<RequestTab[]>([initialTab]);
   const activeTabId = signal<string>(initialTab.id);
 
@@ -653,6 +776,45 @@ export function createWorkspaceStore(
     return list.find((t) => t.id === id) ?? list[0];
   });
 
+  const resolvedVariablesForActiveTab = computed<Record<string, string>>(() => {
+    const tab = activeTab();
+    const chain = resolveRequestScopeChain(
+      collections(),
+      tab.collectionId,
+      tab.folderId,
+      tab.savedRequestId,
+    );
+    return buildLayeredVariableMap({
+      globals: globals(),
+      collection: chain.collection?.variables ?? [],
+      environment: activeEnvironment(),
+    });
+  });
+
+  function appendConsoleEntry(entry: ConsoleEntry): void {
+    consoleEntries.update((prev) => {
+      const next = [...prev, entry];
+      return next.length > MAX_CONSOLE_ENTRIES
+        ? next.slice(next.length - MAX_CONSOLE_ENTRIES)
+        : next;
+    });
+    if (!consoleOpen()) {
+      const isErr =
+        entry.kind === "scriptError" ||
+        (entry.kind === "log" && entry.level === "error") ||
+        (entry.kind === "network" &&
+          (entry.status === null || entry.status >= 400));
+      if (isErr) {
+        consoleUnreadErrors.update((n) => n + 1);
+      }
+    }
+  }
+
+  function clearConsole(): void {
+    consoleEntries.set([]);
+    consoleUnreadErrors.set(0);
+  }
+
   function showToast(
     text: string,
     kind: "info" | "success" | "error" = "info",
@@ -679,6 +841,7 @@ export function createWorkspaceStore(
         variables: e.variables.map((v) => ({ ...v })),
       })),
       activeEnvId: activeEnvId(),
+      globals: globals().map((v) => ({ ...v })),
     };
   }
 
@@ -745,6 +908,7 @@ export function createWorkspaceStore(
           history.set(sanitizedHist);
           environments.set(sanitizedEnvs);
           activeEnvId.set(validActiveEnvId);
+          globals.set(normalizeEnvVarList(loaded.globals));
 
           // If the initial seed tab has not been touched, load the first persisted request
           const currentTabs = tabs();
@@ -781,6 +945,12 @@ export function createWorkspaceStore(
     activeEnvId,
     activeEnvironment,
     activeVariables,
+    resolvedVariablesForActiveTab,
+    globals,
+    scopeInspector,
+    consoleOpen,
+    consoleEntries,
+    consoleUnreadErrors,
     tabs,
     activeTabId,
     activeTab,
@@ -803,13 +973,17 @@ export function createWorkspaceStore(
       batch(() => {
         tabs.update((list) => [...list, t]);
         activeTabId.set(t.id);
+        scopeInspector.set(null);
       });
       return t.id;
     },
 
     selectTab(tabId: string): void {
       if (tabs().some((t) => t.id === tabId)) {
-        activeTabId.set(tabId);
+        batch(() => {
+          activeTabId.set(tabId);
+          scopeInspector.set(null);
+        });
       }
     },
 
@@ -911,7 +1085,101 @@ export function createWorkspaceStore(
       const ctrl = new AbortController();
       controllers.set(tabId, ctrl);
       const draftSnapshot = cloneRequestDraft(tab.draft);
-      const vars = activeVariables();
+      const scopeChain = resolveRequestScopeChain(
+        collections(),
+        tab.collectionId,
+        tab.folderId,
+        tab.savedRequestId,
+      );
+      const targetCollectionId = scopeChain.collection?.id ?? null;
+      const targetEnvId = activeEnvId();
+
+      const preRequestChain: ScriptChainEntry[] = [];
+      const postResponseChain: ScriptChainEntry[] = [];
+
+      if (scopeChain.collection) {
+        const colScripts = ensureScripts(scopeChain.collection.scripts);
+        if (colScripts.preRequest.trim()) {
+          preRequestChain.push({
+            source: {
+              scope: "collection",
+              name: scopeChain.collection.name,
+              phase: "prerequest",
+              scopeId: scopeChain.collection.id,
+            },
+            code: colScripts.preRequest,
+          });
+        }
+        if (colScripts.postResponse.trim()) {
+          postResponseChain.push({
+            source: {
+              scope: "collection",
+              name: scopeChain.collection.name,
+              phase: "test",
+              scopeId: scopeChain.collection.id,
+            },
+            code: colScripts.postResponse,
+          });
+        }
+      }
+
+      for (const folder of scopeChain.ancestorFolders) {
+        const fldScripts = ensureScripts(folder.scripts);
+        if (fldScripts.preRequest.trim()) {
+          preRequestChain.push({
+            source: {
+              scope: "folder",
+              name: folder.name,
+              phase: "prerequest",
+              scopeId: folder.id,
+            },
+            code: fldScripts.preRequest,
+          });
+        }
+        if (fldScripts.postResponse.trim()) {
+          postResponseChain.push({
+            source: {
+              scope: "folder",
+              name: folder.name,
+              phase: "test",
+              scopeId: folder.id,
+            },
+            code: fldScripts.postResponse,
+          });
+        }
+      }
+
+      const reqScripts = ensureScripts(draftSnapshot.scripts);
+      if (reqScripts.preRequest.trim()) {
+        preRequestChain.push({
+          source: {
+            scope: "request",
+            name: draftSnapshot.name || "Untitled Request",
+            phase: "prerequest",
+            scopeId: tab.savedRequestId ?? tab.id,
+          },
+          code: reqScripts.preRequest,
+        });
+      }
+      if (reqScripts.postResponse.trim()) {
+        postResponseChain.push({
+          source: {
+            scope: "request",
+            name: draftSnapshot.name || "Untitled Request",
+            phase: "test",
+            scopeId: tab.savedRequestId ?? tab.id,
+          },
+          code: reqScripts.postResponse,
+        });
+      }
+
+      const globalsSnapshot = globals().map((v) => ({ ...v }));
+      const collectionVarsSnapshot = (scopeChain.collection?.variables ?? []).map(
+        (v) => ({ ...v }),
+      );
+      const envSnapshot = (activeEnvironment()?.variables ?? []).map((v) => ({
+        ...v,
+      }));
       const startedAt = Date.now();
 
       updateTabById(tabId, (t) => ({
@@ -919,26 +1187,55 @@ export function createWorkspaceStore(
         loading: true,
         loadingStartedAt: startedAt,
         error: null,
+        testResults: [],
+        scriptErrors: [],
       }));
 
-      let result: Awaited<ReturnType<typeof executeHttpRequest>>;
+      let execOut: Awaited<ReturnType<typeof executeRequestWithScripts>>;
       try {
-        result = await executeHttpRequest(draftSnapshot, {
-          variables: vars,
+        execOut = await executeRequestWithScripts({
+          draft: draftSnapshot,
+          preRequestChain,
+          postResponseChain,
+          globals: globalsSnapshot,
+          collectionVariables: collectionVarsSnapshot,
+          environmentVariables: envSnapshot,
           signal: ctrl.signal,
+          onConsoleEntry: (entry) => appendConsoleEntry(entry),
+          onConsoleClear: () => clearConsole(),
         });
       } catch (err) {
         const elapsedMs = Math.max(0, Date.now() - startedAt);
         const msg = err instanceof Error ? err.message : String(err);
-        result = {
-          ok: false,
-          resolvedUrl: draftSnapshot.url,
-          error: {
-            kind: ctrl.signal.aborted ? "aborted" : "unknown",
-            message: ctrl.signal.aborted ? "Request cancelled." : msg,
-            elapsedMs,
-            timestamp: Date.now(),
+        const scriptErr: ScriptErrorEntry = {
+          id: createId("serr"),
+          message: msg,
+          source: {
+            scope: "request",
+            name: draftSnapshot.name || "Untitled Request",
+            phase: "prerequest",
           },
+        };
+        execOut = {
+          httpResult: {
+            ok: false,
+            resolvedUrl: draftSnapshot.url,
+            error: {
+              kind: ctrl.signal.aborted ? "aborted" : "unknown",
+              message: ctrl.signal.aborted ? "Request cancelled." : msg,
+              elapsedMs,
+              timestamp: Date.now(),
+            },
+          },
+          workingDraft: draftSnapshot,
+          testResults: [],
+          scriptErrors: [scriptErr],
+          mutations: {
+            globals: { set: {}, unset: [], cleared: false },
+            collection: { set: {}, unset: [], cleared: false },
+            environment: { set: {}, unset: [], cleared: false },
+          },
+          finalVariables: {},
         };
       }
 
@@ -952,28 +1249,66 @@ export function createWorkspaceStore(
       }
 
       const tabStillOpen = tabs().some((t) => t.id === tabId);
+      const { httpResult, testResults, scriptErrors, mutations } = execOut;
+      let mutatedAnyVars = false;
 
       batch(() => {
-        if (result.ok) {
+        // Persist variable mutations back to their respective scopes
+        if (hasScopeMutations(mutations.globals)) {
+          globals.update((curr) => applyScopeMutations(curr, mutations.globals));
+          mutatedAnyVars = true;
+        }
+        if (targetCollectionId && hasScopeMutations(mutations.collection)) {
+          collections.update((list) =>
+            list.map((c) =>
+              c.id === targetCollectionId
+                ? {
+                    ...c,
+                    variables: applyScopeMutations(c.variables, mutations.collection),
+                    updatedAt: Date.now(),
+                  }
+                : c,
+            ),
+          );
+          mutatedAnyVars = true;
+        }
+        if (targetEnvId && hasScopeMutations(mutations.environment)) {
+          environments.update((list) =>
+            list.map((e) =>
+              e.id === targetEnvId
+                ? {
+                    ...e,
+                    variables: applyScopeMutations(e.variables, mutations.environment),
+                    updatedAt: Date.now(),
+                  }
+                : e,
+            ),
+          );
+          mutatedAnyVars = true;
+        }
+
+        if (httpResult.ok) {
           if (tabStillOpen) {
             updateTabById(tabId, (t) => ({
               ...t,
               loading: false,
               loadingStartedAt: null,
-              response: result.response,
+              response: httpResult.response,
               error: null,
+              testResults,
+              scriptErrors,
             }));
           }
           prependHistoryEntry({
             id: createId("hist"),
-            timestamp: result.response.timestamp || Date.now(),
-            method: draftSnapshot.method,
+            timestamp: httpResult.response.timestamp || Date.now(),
+            method: execOut.workingDraft.method,
             url: draftSnapshot.url,
-            resolvedUrl: result.resolvedUrl,
-            status: result.response.status,
-            statusText: result.response.statusText,
-            elapsedMs: result.response.elapsedMs,
-            sizeBytes: result.response.sizeBytes,
+            resolvedUrl: httpResult.resolvedUrl,
+            status: httpResult.response.status,
+            statusText: httpResult.response.statusText,
+            elapsedMs: httpResult.response.elapsedMs,
+            sizeBytes: httpResult.response.sizeBytes,
             errorMessage: null,
             draft: cloneRequestDraft(draftSnapshot, true),
           });
@@ -984,24 +1319,30 @@ export function createWorkspaceStore(
               loading: false,
               loadingStartedAt: null,
               response: null,
-              error: result.error,
+              error: httpResult.error,
+              testResults,
+              scriptErrors,
             }));
           }
           prependHistoryEntry({
             id: createId("hist"),
-            timestamp: result.error.timestamp || Date.now(),
-            method: draftSnapshot.method,
+            timestamp: httpResult.error.timestamp || Date.now(),
+            method: execOut.workingDraft.method,
             url: draftSnapshot.url,
-            resolvedUrl: result.resolvedUrl,
+            resolvedUrl: httpResult.resolvedUrl,
             status: null,
-            statusText: errorStatusLabel(result.error),
-            elapsedMs: result.error.elapsedMs,
+            statusText: errorStatusLabel(httpResult.error),
+            elapsedMs: httpResult.error.elapsedMs,
             sizeBytes: 0,
-            errorMessage: result.error.message,
+            errorMessage: httpResult.error.message,
             draft: cloneRequestDraft(draftSnapshot, true),
           });
         }
       });
+
+      if (mutatedAnyVars) {
+        scheduleSave();
+      }
     },
 
     cancelActiveRequest(): void {
@@ -1023,6 +1364,8 @@ export function createWorkspaceStore(
         name: name.trim() || "New Collection",
         folders: [],
         requests: [],
+        scripts: createDefaultScripts(),
+        variables: [],
         createdAt: now,
         updatedAt: now,
       };
@@ -1050,6 +1393,9 @@ export function createWorkspaceStore(
       if (!exists) return;
       batch(() => {
         collections.update((list) => list.filter((c) => c.id !== collectionId));
+        if (scopeInspector()?.collectionId === collectionId) {
+          scopeInspector.set(null);
+        }
         tabs.update((list) =>
           list.map((t) =>
             t.collectionId === collectionId
@@ -1085,6 +1431,7 @@ export function createWorkspaceStore(
         name: name.trim() || "New Folder",
         folders: [],
         requests: [],
+        scripts: createDefaultScripts(),
       };
 
       let inserted = false;
@@ -1148,6 +1495,15 @@ export function createWorkspaceStore(
         );
 
         if (deleted) {
+          const insp = scopeInspector();
+          if (
+            insp &&
+            insp.kind === "folder" &&
+            insp.collectionId === collectionId &&
+            removedFolders.has(insp.folderId)
+          ) {
+            scopeInspector.set(null);
+          }
           tabs.update((list) =>
             list.map((t) => {
               if (t.collectionId !== collectionId) return t;
@@ -1409,7 +1765,10 @@ export function createWorkspaceStore(
     ): void {
       const existing = tabs().find((t) => t.savedRequestId === item.id);
       if (existing) {
-        activeTabId.set(existing.id);
+        batch(() => {
+          activeTabId.set(existing.id);
+          scopeInspector.set(null);
+        });
         return;
       }
       const next = createRequestTab(cloneRequestDraft(item.draft), {
@@ -1420,6 +1779,7 @@ export function createWorkspaceStore(
       batch(() => {
         tabs.update((list) => [...list, next]);
         activeTabId.set(next.id);
+        scopeInspector.set(null);
       });
     },
 
@@ -1469,7 +1829,10 @@ export function createWorkspaceStore(
     },
 
     exportActiveRequestAsCurl(): string {
-      return generateCurlCommand(activeTab().draft, activeVariables());
+      return generateCurlCommand(
+        activeTab().draft,
+        resolvedVariablesForActiveTab(),
+      );
     },
 
     // -----------------------------------------------------------------------
@@ -1558,6 +1921,101 @@ export function createWorkspaceStore(
       );
       if (updated) scheduleSave();
     },
+
+    setGlobalVariables(variables: EnvVariable[]): void {
+      globals.set(variables.map((v) => ({ ...v })));
+      scheduleSave();
+    },
+
+    // -----------------------------------------------------------------------
+    // Collection / Folder Scripts, Variables & Scope Inspector
+    // -----------------------------------------------------------------------
+
+    updateCollectionScripts(collectionId: string, scripts: ScriptConfig): void {
+      let updated = false;
+      const safe = ensureScripts(scripts);
+      collections.update((list) =>
+        list.map((c) => {
+          if (c.id !== collectionId) return c;
+          updated = true;
+          return { ...c, scripts: safe, updatedAt: Date.now() };
+        }),
+      );
+      if (updated) scheduleSave();
+    },
+
+    setCollectionVariables(
+      collectionId: string,
+      variables: EnvVariable[],
+    ): void {
+      let updated = false;
+      const clonedVars = variables.map((v) => ({ ...v }));
+      collections.update((list) =>
+        list.map((c) => {
+          if (c.id !== collectionId) return c;
+          updated = true;
+          return { ...c, variables: clonedVars, updatedAt: Date.now() };
+        }),
+      );
+      if (updated) scheduleSave();
+    },
+
+    updateFolderScripts(
+      collectionId: string,
+      folderId: string,
+      scripts: ScriptConfig,
+    ): void {
+      let updated = false;
+      const safe = ensureScripts(scripts);
+      collections.update((list) =>
+        list.map((c) => {
+          if (c.id !== collectionId) return c;
+          const res = updateFolderInTree(c.folders, folderId, (folder) => ({
+            ...folder,
+            scripts: safe,
+          }));
+          if (!res.updated) return c;
+          updated = true;
+          return { ...c, folders: res.folders, updatedAt: Date.now() };
+        }),
+      );
+      if (updated) scheduleSave();
+    },
+
+    openScopeInspector(target: ScopeInspectorTarget): void {
+      scopeInspector.set(target);
+    },
+
+    closeScopeInspector(): void {
+      scopeInspector.set(null);
+    },
+
+    // -----------------------------------------------------------------------
+    // Console Drawer actions
+    // -----------------------------------------------------------------------
+
+    toggleConsole(): void {
+      const next = !consoleOpen();
+      batch(() => {
+        consoleOpen.set(next);
+        if (next) {
+          consoleUnreadErrors.set(0);
+        }
+      });
+    },
+
+    setConsoleOpen(open: boolean): void {
+      batch(() => {
+        consoleOpen.set(open);
+        if (open) {
+          consoleUnreadErrors.set(0);
+        }
+      });
+    },
+
+    appendConsoleEntry,
+
+    clearConsole,
 
     // -----------------------------------------------------------------------
     // Sidebar / Modal / Toast / Data File Export actions

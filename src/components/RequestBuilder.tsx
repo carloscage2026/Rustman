@@ -16,6 +16,7 @@ import {
   interpolateString,
   minifyJson,
 } from "../engine";
+import { resolveRequestScopeChain } from "../state/workspace";
 import { useWorkspace } from "../types/contracts";
 import type {
   ApiKeyLocation,
@@ -31,8 +32,11 @@ import type {
 import {
   createFormDataRow,
   createKeyValueRow,
+  ensureScripts,
+  hasAnyScript,
   HTTP_METHODS,
 } from "../types/models";
+import { ScriptEditorPanel } from "./ScriptEditorPanel";
 import {
   AppButton,
   DropdownMenu,
@@ -124,13 +128,15 @@ export function RequestBuilder() {
     bodyJsonError.set("");
   });
 
-  // Live variable resolution for URL preview
+  // Live variable resolution for URL preview (Globals < Collection < Env + dynamic $vars)
   const hasUrlVars = computed(() => draft().url.includes("{{"));
   const resolvedUrl = computed(() =>
-    interpolateString(draft().url, ws.activeVariables()),
+    interpolateString(draft().url, ws.resolvedVariablesForActiveTab(), {
+      resolveDynamic: false,
+    }),
   );
   const unresolvedUrlVars = computed(() =>
-    findUnresolvedVariables(draft().url, ws.activeVariables()),
+    findUnresolvedVariables(draft().url, ws.resolvedVariablesForActiveTab()),
   );
 
   // Sub-tab indicator badges
@@ -181,6 +187,52 @@ export function RequestBuilder() {
     () =>
       draft().settings.timeoutMs !== 30000 || !draft().settings.followRedirects,
   );
+
+  const scriptBadgeText = computed(() => {
+    const s = ensureScripts(draft().scripts);
+    const hasPre = s.preRequest.trim().length > 0;
+    const hasPost = s.postResponse.trim().length > 0;
+    if (hasPre && hasPost) return "Pre·Post";
+    if (hasPre) return "Pre";
+    if (hasPost) return "Post";
+    return "";
+  });
+
+  const inheritedScopes = computed(() => {
+    const t = tab();
+    const chain = resolveRequestScopeChain(
+      ws.collections(),
+      t.collectionId,
+      t.folderId,
+      t.savedRequestId,
+    );
+    const items: {
+      kind: "collection" | "folder";
+      label: string;
+      collectionId: string;
+      folderId?: string;
+    }[] = [];
+    if (chain.collection && hasAnyScript(chain.collection.scripts)) {
+      items.push({
+        kind: "collection",
+        label: chain.collection.name,
+        collectionId: chain.collection.id,
+      });
+    }
+    if (chain.collection) {
+      for (const fld of chain.ancestorFolders) {
+        if (hasAnyScript(fld.scripts)) {
+          items.push({
+            kind: "folder",
+            label: fld.name,
+            collectionId: chain.collection.id,
+            folderId: fld.id,
+          });
+        }
+      }
+    }
+    return items;
+  });
 
   const autoHeaderHint = computed(() => {
     const hints: string[] = [];
@@ -554,6 +606,35 @@ export function RequestBuilder() {
             >
               <Text class="text-[10px] font-mono font-semibold text-primary">
                 {bodyBadgeText()}
+              </Text>
+            </View>
+          </Tab>
+
+          <Tab
+            testID="req-tab-scripts"
+            selected={tab().activeRequestTab === "scripts"}
+            onPress={() => ws.setActiveRequestSubTab("scripts")}
+            class="flex-row items-center gap-1.5 pb-2 border-b-2 border-transparent selected:border-primary"
+          >
+            <Text
+              class={`text-xs font-medium ${
+                tab().activeRequestTab === "scripts"
+                  ? "text-foreground"
+                  : "text-muted-foreground"
+              }`}
+            >
+              Scripts
+            </Text>
+            <View
+              testID="req-tab-scripts-badge"
+              class={
+                scriptBadgeText()
+                  ? "rounded-full bg-emerald-500/15 px-1.5 py-0.5"
+                  : "hidden"
+              }
+            >
+              <Text class="text-[10px] font-mono font-semibold text-emerald-400">
+                {scriptBadgeText()}
               </Text>
             </View>
           </Tab>
@@ -1236,7 +1317,61 @@ export function RequestBuilder() {
           </View>
         </Visible>
 
-        {/* 5. SETTINGS */}
+        {/* 5. SCRIPTS */}
+        <Visible
+          when={tab().activeRequestTab === "scripts"}
+          testID="req-pane-scripts"
+          class="flex-col flex-1"
+        >
+          <ScriptEditorPanel
+            scripts={ensureScripts(draft().scripts)}
+            onChange={(next) =>
+              ws.updateActiveDraft((d) => ({ ...d, scripts: next }))
+            }
+            testIDPrefix="script"
+            headerExtra={
+              inheritedScopes().length > 0 ? (
+                <View
+                  testID="script-inherited-banner"
+                  class="flex-row items-center flex-1 gap-2 rounded border border-sky-500/30 bg-sky-500/10 px-2.5 py-1"
+                >
+                  <Text class="text-[10px] font-semibold uppercase text-sky-400">
+                    Inherited
+                  </Text>
+                  <Text class="flex-1 text-[11px] font-mono text-foreground line-clamp-1">
+                    {inheritedScopes()
+                      .map((s) => `${s.kind === "collection" ? "Collection" : "Folder"}: ${s.label}`)
+                      .join(" › ")}
+                  </Text>
+                  <AppButton
+                    testID="script-inherited-open-btn"
+                    label="Inspect"
+                    variant="ghost"
+                    size="xs"
+                    onPress={() => {
+                      const first = inheritedScopes()[0];
+                      if (!first) return;
+                      if (first.kind === "collection") {
+                        ws.openScopeInspector({
+                          kind: "collection",
+                          collectionId: first.collectionId,
+                        });
+                      } else if (first.folderId) {
+                        ws.openScopeInspector({
+                          kind: "folder",
+                          collectionId: first.collectionId,
+                          folderId: first.folderId,
+                        });
+                      }
+                    }}
+                  />
+                </View>
+              ) : undefined
+            }
+          />
+        </Visible>
+
+        {/* 6. SETTINGS */}
         <Visible
           when={tab().activeRequestTab === "settings"}
           testID="req-pane-settings"

@@ -13,6 +13,13 @@ import {
   interpolateString,
 } from "./variables";
 
+export interface SentRequestSnapshot {
+  method: RequestDraft["method"];
+  url: string;
+  headers: ResponseHeader[];
+  bodyPreview: string;
+}
+
 export interface ExecuteHttpOptions {
   variables?: Record<string, string>;
   signal?: AbortSignal;
@@ -21,8 +28,62 @@ export interface ExecuteHttpOptions {
 }
 
 export type ExecuteHttpResult =
-  | { ok: true; response: HttpResponseData; resolvedUrl: string }
-  | { ok: false; error: RequestExecutionError; resolvedUrl: string };
+  | {
+      ok: true;
+      response: HttpResponseData;
+      resolvedUrl: string;
+      sentRequest: SentRequestSnapshot;
+    }
+  | {
+      ok: false;
+      error: RequestExecutionError;
+      resolvedUrl: string;
+      sentRequest?: SentRequestSnapshot;
+    };
+
+const MAX_BODY_PREVIEW_CHARS = 65536;
+
+function truncatePreview(text: string): string {
+  if (text.length <= MAX_BODY_PREVIEW_CHARS) return text;
+  return `${text.slice(0, MAX_BODY_PREVIEW_CHARS)}\n… [truncated ${text.length - MAX_BODY_PREVIEW_CHARS} chars]`;
+}
+
+function snapshotHeaders(headers: Headers): ResponseHeader[] {
+  const list: ResponseHeader[] = [];
+  headers.forEach((value, name) => {
+    list.push({ name, value });
+  });
+  return list;
+}
+
+function buildBodyPreview(draft: RequestDraft, canHaveBody: boolean): string {
+  if (!canHaveBody) return "";
+  if (draft.body.mode === "raw") {
+    return truncatePreview(draft.body.raw);
+  }
+  if (draft.body.mode === "urlencoded") {
+    const params = new URLSearchParams();
+    for (const row of draft.body.urlencoded) {
+      if (row.enabled && (row.key.length > 0 || row.value.length > 0)) {
+        params.append(row.key, row.value);
+      }
+    }
+    return truncatePreview(params.toString());
+  }
+  if (draft.body.mode === "formdata") {
+    const lines: string[] = [];
+    for (const row of draft.body.formdata) {
+      if (!row.enabled || !row.key.trim()) continue;
+      if (row.type === "file") {
+        lines.push(`${row.key}: [File: ${row.fileName || row.file?.name || "(missing)"}]`);
+      } else {
+        lines.push(`${row.key}: ${row.value}`);
+      }
+    }
+    return truncatePreview(lines.join("\n"));
+  }
+  return "";
+}
 
 const RAW_LANGUAGE_CONTENT_TYPES: Record<RawBodyLanguage, string> = {
   json: "application/json",
@@ -363,6 +424,13 @@ export async function executeHttpRequest(
     init.body = body;
   }
 
+  const sentRequest: SentRequestSnapshot = {
+    method,
+    url: targetUrl,
+    headers: snapshotHeaders(headers),
+    bodyPreview: buildBodyPreview(resolved, canHaveBody),
+  };
+
   const fetchFn = options?.fetchImpl ?? fetch;
   const t0 = performance.now();
 
@@ -396,6 +464,7 @@ export async function executeHttpRequest(
     return {
       ok: true,
       resolvedUrl: targetUrl,
+      sentRequest,
       response: {
         status: resp.status,
         statusText: resp.statusText || HTTP_STATUS_TEXT[resp.status] || "",
@@ -417,6 +486,7 @@ export async function executeHttpRequest(
       return {
         ok: false,
         resolvedUrl: targetUrl,
+        sentRequest,
         error: {
           kind: "aborted",
           message: "Request cancelled.",
@@ -433,6 +503,7 @@ export async function executeHttpRequest(
       return {
         ok: false,
         resolvedUrl: targetUrl,
+        sentRequest,
         error: {
           kind: "timeout",
           message: `Request timed out after ${timeoutMs} ms.`,
@@ -445,6 +516,7 @@ export async function executeHttpRequest(
       return {
         ok: false,
         resolvedUrl: targetUrl,
+        sentRequest,
         error: {
           kind: "aborted",
           message: "Request cancelled.",
@@ -461,6 +533,7 @@ export async function executeHttpRequest(
     return {
       ok: false,
       resolvedUrl: targetUrl,
+      sentRequest,
       error: {
         kind: "network",
         message: msg,

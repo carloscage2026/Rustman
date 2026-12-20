@@ -385,3 +385,59 @@ test("ResponseViewer: handles XML, empty 204 responses, and preserves independen
   await app.press("id:tab-select-1");
   expect(app.texts().some((t) => t.includes("<title>Rustman</title>"))).toBe(true);
 });
+
+test("Scripts, Test Results & ConsoleDrawer: edits scripts, inserts snippets, runs assertions, and inspects console logs/network", async () => {
+  const app = await open(APP_ENTRY, {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      "GET https://api.rustman.test/v1/script-demo": {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: { ok: true, id: 77 },
+      },
+    },
+  });
+
+  await app.press("id:tabbar-new-btn");
+  await app.type("id:request-url-input", "https://api.rustman.test/v1/script-demo");
+
+  // Switch to Scripts tab, insert Pre-request snippet, then switch to Post-response and insert assertions
+  await app.press("id:req-tab-scripts");
+  expect(app.shows("id:req-pane-scripts")).toBe(true);
+  await app.press("id:script-snippet-pre-log");
+  await app.press("id:script-phase-post");
+  await app.press("id:script-snippet-test-status-200");
+  await app.press("id:script-snippet-test-json-prop");
+
+  // Execute request
+  await app.press("id:request-send-btn");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("200")));
+
+  // Switch to Test Results tab
+  await app.press("id:res-tab-tests");
+  expect(app.shows("id:res-pane-tests")).toBe(true);
+  expect(app.texts().some((t) => t.includes("2/2 passed"))).toBe(true);
+  expect(app.texts().some((t) => t.includes("Status code is 200"))).toBe(true);
+
+  // Open Console Drawer via StatusBar toggle
+  expect(app.shows("id:console-drawer")).toBe(false);
+  await app.press("id:statusbar-console-toggle");
+  expect(app.shows("id:console-drawer")).toBe(true);
+  expect(app.texts().some((t) => t.includes("Sending:"))).toBe(true);
+
+  // Expand network entry details & filter
+  await app.press("id:console-filter-network");
+  expect(app.texts().some((t) => t.includes("script-demo"))).toBe(true);
+  await app.press("id:console-entry-toggle-0");
+  expect(app.shows("id:console-entry-details-0")).toBe(true);
+  expect(app.texts().some((t) => /request headers/i.test(t))).toBe(true);
+
+  // Switch back to All, search, and Clear
+  await app.press("id:console-filter-all");
+  await app.type("id:console-search-input", "Sending:");
+  expect(app.texts().some((t) => t.includes("Sending:"))).toBe(true);
+  await app.press("id:console-clear-btn");
+  expect(app.shows("id:console-empty-state")).toBe(true);
+});

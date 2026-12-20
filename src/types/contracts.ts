@@ -9,6 +9,7 @@ import type {
   Collection,
   CollectionFolder,
   CollectionRequestItem,
+  ConsoleEntry,
   EnvVariable,
   Environment,
   ExportModalData,
@@ -20,6 +21,8 @@ import type {
   RequestSubTab,
   RequestTab,
   ResponseSubTab,
+  ScopeInspectorTarget,
+  ScriptConfig,
   SidebarSection,
   ToastMessage,
 } from "./models";
@@ -41,6 +44,12 @@ export interface WorkspaceStore {
   activeEnvId(): string | null;
   activeEnvironment(): Environment | null;
   activeVariables(): Record<string, string>;
+  resolvedVariablesForActiveTab(): Record<string, string>;
+  globals(): EnvVariable[];
+  scopeInspector(): ScopeInspectorTarget | null;
+  consoleOpen(): boolean;
+  consoleEntries(): ConsoleEntry[];
+  consoleUnreadErrors(): number;
   tabs(): RequestTab[];
   activeTabId(): string;
   activeTab(): RequestTab;
@@ -120,12 +129,30 @@ export interface WorkspaceStore {
   deleteHistoryEntry(entryId: string): void;
   clearHistory(): void;
 
-  // Environment actions
+  // Environment & Global actions
   setActiveEnvId(envId: string | null): void;
   createEnvironment(name: string): Environment;
   renameEnvironment(envId: string, name: string): void;
   deleteEnvironment(envId: string): void;
   setEnvironmentVariables(envId: string, variables: EnvVariable[]): void;
+  setGlobalVariables(variables: EnvVariable[]): void;
+
+  // Collection / Folder Scripts, Variables & Scope Inspector
+  updateCollectionScripts(collectionId: string, scripts: ScriptConfig): void;
+  setCollectionVariables(collectionId: string, variables: EnvVariable[]): void;
+  updateFolderScripts(
+    collectionId: string,
+    folderId: string,
+    scripts: ScriptConfig,
+  ): void;
+  openScopeInspector(target: ScopeInspectorTarget): void;
+  closeScopeInspector(): void;
+
+  // Console Drawer actions
+  toggleConsole(): void;
+  setConsoleOpen(open: boolean): void;
+  appendConsoleEntry(entry: ConsoleEntry): void;
+  clearConsole(): void;
 
   // Sidebar / Modal / Toast actions
   setSidebarSection(section: SidebarSection): void;

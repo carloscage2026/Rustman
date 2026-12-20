@@ -5,16 +5,20 @@ import type {
   Collection,
   CollectionFolder,
   CollectionRequestItem,
+  EnvVariable,
   FormDataRow,
   HttpMethod,
   KeyValueRow,
   RawBodyLanguage,
+  ScriptConfig,
 } from "../types/models";
 import {
   HTTP_METHODS,
   createBlankRequestDraft,
   createDefaultAuth,
   createDefaultBody,
+  createDefaultScripts,
+  createEnvVariable,
   createFormDataRow,
   createId,
   createKeyValueRow,
@@ -89,6 +93,7 @@ interface PostmanItem {
   item?: unknown;
   request?: unknown;
   auth?: unknown;
+  event?: unknown;
 }
 
 interface PostmanDocument {
@@ -100,6 +105,8 @@ interface PostmanDocument {
   };
   item?: unknown;
   auth?: unknown;
+  event?: unknown;
+  variable?: unknown;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -498,6 +505,98 @@ function parsePostmanBody(raw: unknown, headers: KeyValueRow[]): BodyConfig {
   return createDefaultBody();
 }
 
+function parsePostmanEvents(raw: unknown): ScriptConfig {
+  const scripts = createDefaultScripts();
+  if (!Array.isArray(raw)) return scripts;
+
+  const preParts: string[] = [];
+  const postParts: string[] = [];
+
+  for (const entry of raw) {
+    if (!isPlainObject(entry)) continue;
+    if (entry.disabled === true) continue;
+    const listen = toStringOrEmpty(entry.listen).trim().toLowerCase();
+    const scriptObj = entry.script;
+    if (!isPlainObject(scriptObj)) continue;
+
+    let code = "";
+    if (Array.isArray(scriptObj.exec)) {
+      code = scriptObj.exec.map((line) => toStringOrEmpty(line)).join("\n");
+    } else if (typeof scriptObj.exec === "string") {
+      code = scriptObj.exec;
+    }
+
+    if (!code.trim()) continue;
+    if (listen === "prerequest") {
+      preParts.push(code);
+    } else if (listen === "test") {
+      postParts.push(code);
+    }
+  }
+
+  scripts.preRequest = preParts.join("\n\n");
+  scripts.postResponse = postParts.join("\n\n");
+  return scripts;
+}
+
+function parsePostmanVariables(raw: unknown): EnvVariable[] {
+  if (!Array.isArray(raw)) return [];
+  const out: EnvVariable[] = [];
+  for (const entry of raw) {
+    if (!isPlainObject(entry)) continue;
+    const key = toStringOrEmpty(entry.key).trim();
+    const value = toStringOrEmpty(entry.value);
+    if (!key && !value) continue;
+    const typeStr = toStringOrEmpty(entry.type).trim().toLowerCase();
+    out.push(
+      createEnvVariable(
+        key,
+        value,
+        entry.disabled !== true,
+        typeStr === "secret",
+      ),
+    );
+  }
+  return out;
+}
+
+function exportPostmanEvents(scripts?: ScriptConfig): Record<string, unknown>[] | undefined {
+  if (!scripts) return undefined;
+  const events: Record<string, unknown>[] = [];
+  if (scripts.preRequest.trim().length > 0) {
+    events.push({
+      listen: "prerequest",
+      script: {
+        type: "text/javascript",
+        exec: scripts.preRequest.split(/\r?\n/),
+      },
+    });
+  }
+  if (scripts.postResponse.trim().length > 0) {
+    events.push({
+      listen: "test",
+      script: {
+        type: "text/javascript",
+        exec: scripts.postResponse.split(/\r?\n/),
+      },
+    });
+  }
+  return events.length > 0 ? events : undefined;
+}
+
+function exportPostmanVariables(variables?: EnvVariable[]): Record<string, unknown>[] | undefined {
+  if (!variables || variables.length === 0) return undefined;
+  return variables.map((v) => {
+    const out: Record<string, unknown> = {
+      key: v.key,
+      value: v.value,
+      type: v.secret ? "secret" : "string",
+    };
+    if (!v.enabled) out.disabled = true;
+    return out;
+  });
+}
+
 function parsePostmanRequestItem(
   entry: PostmanItem,
   inheritedAuth: AuthConfig | undefined,
@@ -516,6 +615,7 @@ function parsePostmanRequestItem(
   const headers = parsePostmanHeaders(reqObj.header);
   const auth = parsePostmanAuth(reqObj.auth ?? entry.auth, inheritedAuth);
   const body = parsePostmanBody(reqObj.body, headers);
+  const scripts = parsePostmanEvents(entry.event);
 
   const itemName =
     toStringOrEmpty(entry.name).trim() ||
@@ -534,6 +634,7 @@ function parsePostmanRequestItem(
       headers,
       auth,
       body,
+      scripts,
     }),
   };
 }
@@ -560,11 +661,13 @@ function parseItemList(
         ? parsePostmanAuth(entry.auth, inheritedAuth)
         : inheritedAuth;
       const child = parseItemList(entry.item, folderAuth, now);
+      const folderScripts = parsePostmanEvents(entry.event);
       folders.push({
         id: createId("fld"),
         name: toStringOrEmpty(entry.name).trim() || "Untitled Folder",
         folders: child.folders,
         requests: child.requests,
+        scripts: folderScripts,
       });
       requestCount += child.requestCount;
     } else if (entry.request !== undefined && entry.request !== null) {
@@ -636,6 +739,8 @@ export function importPostmanCollectionV21(jsonText: string): {
   );
 
   const description = extractDescription(doc.info.description);
+  const collectionScripts = parsePostmanEvents(doc.event);
+  const collectionVariables = parsePostmanVariables(doc.variable);
 
   return {
     collection: {
@@ -644,6 +749,8 @@ export function importPostmanCollectionV21(jsonText: string): {
       ...(description ? { description } : {}),
       folders,
       requests,
+      scripts: collectionScripts,
+      variables: collectionVariables,
       createdAt: now,
       updatedAt: now,
     },
@@ -852,26 +959,37 @@ function exportRequestItem(item: CollectionRequestItem): Record<string, unknown>
     requestObj.body = body;
   }
 
-  return {
+  const out: Record<string, unknown> = {
     name: item.name || draft.name,
     request: requestObj,
     response: [],
   };
+  const events = exportPostmanEvents(draft.scripts);
+  if (events) {
+    out.event = events;
+  }
+  return out;
 }
 
 function exportFolder(folder: CollectionFolder): Record<string, unknown> {
-  return {
+  const out: Record<string, unknown> = {
     name: folder.name,
     item: [
       ...folder.folders.map(exportFolder),
       ...folder.requests.map(exportRequestItem),
     ],
   };
+  const events = exportPostmanEvents(folder.scripts);
+  if (events) {
+    out.event = events;
+  }
+  return out;
 }
 
 /**
  * Exports a Rustman `Collection` (including nested folders, headers, query
- * params, auth, and all body modes) to Postman Collection v2.1 JSON format.
+ * params, auth, all body modes, scripts, and collection variables) to
+ * Postman Collection v2.1 JSON format.
  */
 export function exportPostmanCollectionV21(collection: Collection): string {
   const info: Record<string, unknown> = {
@@ -883,13 +1001,21 @@ export function exportPostmanCollectionV21(collection: Collection): string {
     info.description = collection.description;
   }
 
-  const doc = {
+  const doc: Record<string, unknown> = {
     info,
     item: [
       ...collection.folders.map(exportFolder),
       ...collection.requests.map(exportRequestItem),
     ],
   };
+  const events = exportPostmanEvents(collection.scripts);
+  if (events) {
+    doc.event = events;
+  }
+  const variables = exportPostmanVariables(collection.variables);
+  if (variables) {
+    doc.variable = variables;
+  }
 
   return JSON.stringify(doc, null, 2);
 }

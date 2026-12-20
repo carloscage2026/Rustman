@@ -15,6 +15,7 @@ import {
   formatBodyPretty,
   formatByteSize,
   formatDuration,
+  formatScriptSourceLabel,
   interpolateString,
   tokenizeJson,
 } from "../engine";
@@ -71,9 +72,31 @@ export function ResponseViewer() {
 
   const activeRequestPreview = computed(() => {
     const d = tab().draft;
-    const resolved = interpolateString(d.url, ws.activeVariables());
+    const resolved = interpolateString(d.url, ws.resolvedVariablesForActiveTab(), {
+      resolveDynamic: false,
+    });
     return `${d.method} ${resolved || "(no URL)"}`;
   });
+
+  const testResults = computed(() => tab().testResults ?? []);
+  const scriptErrors = computed(() => tab().scriptErrors ?? []);
+  const passedTestsCount = computed(
+    () => testResults().filter((t) => t.passed).length,
+  );
+  const failedTestsCount = computed(
+    () => testResults().filter((t) => !t.passed).length,
+  );
+  const testsBadgeText = computed(() => {
+    const total = testResults().length;
+    const errCount = scriptErrors().length;
+    if (total === 0 && errCount === 0) return "";
+    if (total === 0 && errCount > 0) return `${errCount}!`;
+    if (errCount > 0) return `${passedTestsCount()}/${total}·!`;
+    return `${passedTestsCount()}/${total}`;
+  });
+  const testsBadgeIsError = computed(
+    () => failedTestsCount() > 0 || scriptErrors().length > 0,
+  );
 
   const prettyResult = computed(() => {
     const r = resp();
@@ -274,6 +297,45 @@ export function ResponseViewer() {
                   </Text>
                 </View>
               </Tab>
+
+              <Tab
+                testID="res-tab-tests"
+                selected={tab().activeResponseTab === "tests"}
+                onPress={() => ws.setActiveResponseSubTab("tests")}
+                class="flex-row items-center gap-1.5 pb-2 border-b-2 border-transparent selected:border-primary"
+              >
+                <Text
+                  class={`text-xs font-medium ${
+                    tab().activeResponseTab === "tests"
+                      ? "text-foreground"
+                      : "text-muted-foreground"
+                  }`}
+                >
+                  Test Results
+                </Text>
+                <View
+                  testID="res-tab-tests-badge"
+                  class={
+                    testsBadgeText()
+                      ? `rounded-full px-1.5 py-0.5 ${
+                          testsBadgeIsError()
+                            ? "bg-rose-500/20"
+                            : "bg-emerald-500/20"
+                        }`
+                      : "hidden"
+                  }
+                >
+                  <Text
+                    class={`text-[10px] font-mono font-semibold ${
+                      testsBadgeIsError()
+                        ? "text-rose-400"
+                        : "text-emerald-400"
+                    }`}
+                  >
+                    {testsBadgeText()}
+                  </Text>
+                </View>
+              </Tab>
             </Tabs>
           </View>
         </View>
@@ -446,7 +508,21 @@ export function ResponseViewer() {
               {err()?.message ?? ""}
             </Text>
           </View>
-          <View class="flex-row items-center pt-1">
+          <View
+            class={
+              scriptErrors().length > 0
+                ? "flex-col gap-1 rounded border border-amber-500/40 bg-amber-500/10 p-2"
+                : "hidden"
+            }
+          >
+            <Text class="text-[10px] font-semibold uppercase text-amber-400">
+              {`${scriptErrors().length} script error${scriptErrors().length === 1 ? "" : "s"} occurred`}
+            </Text>
+            <Text class="text-[11px] font-mono text-foreground">
+              {scriptErrors()[0]?.message ?? ""}
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-2 pt-1">
             <AppButton
               testID="res-retry-btn"
               label="Retry Request"
@@ -454,6 +530,15 @@ export function ResponseViewer() {
               size="xs"
               onPress={() => void ws.sendActiveRequest()}
             />
+            <View class={scriptErrors().length > 0 ? "" : "hidden"}>
+              <AppButton
+                testID="res-error-open-console-btn"
+                label="Open Console"
+                variant="secondary"
+                size="xs"
+                onPress={() => ws.setConsoleOpen(true)}
+              />
+            </View>
           </View>
         </View>
       </Visible>
@@ -741,6 +826,156 @@ export function ResponseViewer() {
                 </View>
               );
             }}
+          </List>
+        </Visible>
+
+        {/* 4e. TEST RESULTS */}
+        <Visible
+          when={tab().activeResponseTab === "tests"}
+          testID="res-pane-tests"
+          class="flex-col flex-1 gap-2"
+        >
+          {/* Summary Bar */}
+          <View class="flex-row items-center justify-between rounded-(--radius) border border-border bg-muted/40 px-3 py-1.5 gap-2">
+            <View class="flex-row items-center gap-3">
+              <Text
+                testID="res-tests-summary"
+                class="text-xs font-semibold text-foreground"
+              >
+                {testResults().length === 0
+                  ? "No assertions run"
+                  : `${passedTestsCount()}/${testResults().length} passed`}
+              </Text>
+              <Text
+                class={
+                  failedTestsCount() > 0
+                    ? "text-[11px] font-mono font-semibold text-rose-400"
+                    : "hidden"
+                }
+              >
+                {`${failedTestsCount()} failed`}
+              </Text>
+              <Text
+                class={
+                  scriptErrors().length > 0
+                    ? "text-[11px] font-mono font-semibold text-amber-400"
+                    : "hidden"
+                }
+              >
+                {`${scriptErrors().length} script error${scriptErrors().length === 1 ? "" : "s"}`}
+              </Text>
+            </View>
+            <AppButton
+              testID="res-tests-open-console-btn"
+              label="Open Console"
+              variant="ghost"
+              size="xs"
+              onPress={() => ws.setConsoleOpen(true)}
+            />
+          </View>
+
+          {/* Script Errors Section */}
+          <View
+            testID="res-script-errors-box"
+            class={
+              scriptErrors().length > 0
+                ? "flex-col gap-1.5 rounded-(--radius) border border-destructive/40 bg-destructive/10 p-2.5"
+                : "hidden"
+            }
+          >
+            <Text class="text-[10px] font-bold uppercase text-rose-400">
+              Script Errors
+            </Text>
+            <List
+              bounces={false}
+              each={scriptErrors()}
+              keyExtractor={(se) => se.id}
+              class="max-h-[110px]"
+              contentClass="gap-1"
+            >
+              {(se) => (
+                <View selectable class="flex-col gap-0.5">
+                  <Text class="text-[10px] font-mono text-rose-300">
+                    {formatScriptSourceLabel(se().source)}
+                  </Text>
+                  <Text class="text-xs font-mono text-foreground">
+                    {se().message}
+                  </Text>
+                </View>
+              )}
+            </List>
+          </View>
+
+          {/* Empty State */}
+          <View
+            testID="res-tests-empty"
+            class={
+              testResults().length === 0 && scriptErrors().length === 0
+                ? "flex-1 items-center justify-center rounded-(--radius) border border-border bg-card p-6 gap-1.5"
+                : "hidden"
+            }
+          >
+            <Text class="text-xs font-semibold text-foreground">
+              No test results yet
+            </Text>
+            <Text class="text-[11px] text-muted-foreground text-center">
+              Add pm.test() assertions in the request, folder, or collection Scripts tab.
+            </Text>
+          </View>
+
+          {/* Assertions List */}
+          <List
+            testID="res-tests-list"
+            bounces={false}
+            each={testResults()}
+            keyExtractor={(t) => t.id}
+            class={testResults().length > 0 ? "flex-1 rounded-(--radius) border border-border bg-card" : "hidden"}
+          >
+            {(result, index) => (
+              <View
+                testID={`res-test-row-${index()}`}
+                class={`flex-col border-b border-border/50 px-3 py-2 gap-1 ${
+                  index() % 2 === 1 ? "bg-muted/15" : ""
+                }`}
+              >
+                <View class="flex-row items-center gap-2">
+                  <View
+                    class={`rounded border px-1.5 py-0.5 ${
+                      result().passed
+                        ? "bg-emerald-500/15 border-emerald-500/40"
+                        : "bg-rose-500/15 border-rose-500/40"
+                    }`}
+                  >
+                    <Text
+                      class={`font-mono text-[10px] font-bold ${
+                        result().passed ? "text-emerald-400" : "text-rose-400"
+                      }`}
+                    >
+                      {result().passed ? "PASS" : "FAIL"}
+                    </Text>
+                  </View>
+                  <Text class="flex-1 text-xs font-medium text-foreground">
+                    {result().name}
+                  </Text>
+                  <Text class="text-[10px] font-mono text-muted-foreground">
+                    {result().source.scope === "request"
+                      ? "Request"
+                      : `${result().source.scope === "collection" ? "Collection" : "Folder"}: ${result().source.name}`}
+                  </Text>
+                  <Text class="text-[10px] font-mono text-muted-foreground">
+                    {formatDuration(result().durationMs)}
+                  </Text>
+                </View>
+                <View
+                  selectable
+                  class={result().error ? "pl-12" : "hidden"}
+                >
+                  <Text class="text-[11px] font-mono text-rose-400">
+                    {result().error ?? ""}
+                  </Text>
+                </View>
+              </View>
+            )}
           </List>
         </Visible>
       </Visible>

@@ -74,6 +74,88 @@ export interface RequestSettings {
   followRedirects: boolean;
 }
 
+export type ScriptPhase = "prerequest" | "test";
+export type ScriptScopeKind = "collection" | "folder" | "request";
+
+export interface ScriptConfig {
+  preRequest: string;
+  postResponse: string;
+}
+
+export interface ScriptSourceInfo {
+  scope: ScriptScopeKind;
+  name: string;
+  phase: ScriptPhase;
+  scopeId?: string;
+}
+
+export interface TestAssertionResult {
+  id: string;
+  name: string;
+  passed: boolean;
+  error?: string;
+  durationMs: number;
+  source: ScriptSourceInfo;
+}
+
+export interface ScriptErrorEntry {
+  id: string;
+  message: string;
+  stack?: string;
+  source: ScriptSourceInfo;
+}
+
+export type ConsoleLogLevel = "log" | "info" | "warn" | "error" | "debug";
+
+export interface ConsoleLogEntry {
+  kind: "log";
+  id: string;
+  timestamp: number;
+  level: ConsoleLogLevel;
+  summary: string;
+  details: string[];
+  source?: ScriptSourceInfo;
+}
+
+export interface ConsoleNetworkEntry {
+  kind: "network";
+  id: string;
+  timestamp: number;
+  origin: "request" | "sendRequest";
+  method: HttpMethod;
+  url: string;
+  finalUrl?: string;
+  status: number | null;
+  statusText: string;
+  elapsedMs: number;
+  sizeBytes: number;
+  errorMessage?: string;
+  requestHeaders: ResponseHeader[];
+  requestBody: string;
+  responseHeaders: ResponseHeader[];
+  responseBody: string;
+  redirected?: boolean;
+  source?: ScriptSourceInfo;
+}
+
+export interface ConsoleScriptErrorEntry {
+  kind: "scriptError";
+  id: string;
+  timestamp: number;
+  message: string;
+  stack?: string;
+  source: ScriptSourceInfo;
+}
+
+export type ConsoleEntry =
+  | ConsoleLogEntry
+  | ConsoleNetworkEntry
+  | ConsoleScriptErrorEntry;
+
+export type ScopeInspectorTarget =
+  | { kind: "collection"; collectionId: string }
+  | { kind: "folder"; collectionId: string; folderId: string };
+
 export interface RequestDraft {
   name: string;
   method: HttpMethod;
@@ -83,6 +165,7 @@ export interface RequestDraft {
   auth: AuthConfig;
   body: BodyConfig;
   settings: RequestSettings;
+  scripts: ScriptConfig;
 }
 
 export interface ResponseHeader {
@@ -132,8 +215,19 @@ export interface RequestExecutionError {
   timestamp: number;
 }
 
-export type RequestSubTab = "params" | "auth" | "headers" | "body" | "settings";
-export type ResponseSubTab = "pretty" | "raw" | "headers" | "cookies";
+export type RequestSubTab =
+  | "params"
+  | "auth"
+  | "headers"
+  | "body"
+  | "scripts"
+  | "settings";
+export type ResponseSubTab =
+  | "pretty"
+  | "raw"
+  | "headers"
+  | "cookies"
+  | "tests";
 
 export interface RequestTab {
   id: string;
@@ -148,6 +242,8 @@ export interface RequestTab {
   loadingStartedAt: number | null;
   response: HttpResponseData | null;
   error: RequestExecutionError | null;
+  testResults: TestAssertionResult[];
+  scriptErrors: ScriptErrorEntry[];
 }
 
 export interface CollectionRequestItem {
@@ -162,6 +258,7 @@ export interface CollectionFolder {
   name: string;
   folders: CollectionFolder[];
   requests: CollectionRequestItem[];
+  scripts?: ScriptConfig;
 }
 
 export interface Collection {
@@ -170,6 +267,8 @@ export interface Collection {
   description?: string;
   folders: CollectionFolder[];
   requests: CollectionRequestItem[];
+  scripts?: ScriptConfig;
+  variables?: EnvVariable[];
   createdAt: number;
   updatedAt: number;
 }
@@ -248,6 +347,7 @@ export interface PersistedWorkspaceSnapshot {
   history: HistoryEntry[];
   environments: Environment[];
   activeEnvId: string | null;
+  globals?: EnvVariable[];
 }
 
 // ---------------------------------------------------------------------------
@@ -344,6 +444,30 @@ export function createDefaultSettings(): RequestSettings {
   };
 }
 
+export function createDefaultScripts(): ScriptConfig {
+  return {
+    preRequest: "",
+    postResponse: "",
+  };
+}
+
+export function ensureScripts(raw?: Partial<ScriptConfig> | null): ScriptConfig {
+  return {
+    preRequest: typeof raw?.preRequest === "string" ? raw.preRequest : "",
+    postResponse: typeof raw?.postResponse === "string" ? raw.postResponse : "",
+  };
+}
+
+export function hasAnyScript(scripts?: Partial<ScriptConfig> | null): boolean {
+  if (!scripts) return false;
+  return Boolean(
+    (typeof scripts.preRequest === "string" &&
+      scripts.preRequest.trim().length > 0) ||
+      (typeof scripts.postResponse === "string" &&
+        scripts.postResponse.trim().length > 0),
+  );
+}
+
 export function createBlankRequestDraft(
   overrides?: Partial<RequestDraft>,
 ): RequestDraft {
@@ -365,6 +489,7 @@ export function createBlankRequestDraft(
         : [],
     },
     settings: { ...createDefaultSettings(), ...(overrides?.settings ?? {}) },
+    scripts: ensureScripts(overrides?.scripts),
   };
 }
 
@@ -391,6 +516,7 @@ export function cloneRequestDraft(
       })),
     },
     settings: { ...draft.settings },
+    scripts: ensureScripts(draft.scripts),
   };
 }
 
@@ -415,5 +541,7 @@ export function createRequestTab(
     loadingStartedAt: null,
     response: null,
     error: null,
+    testResults: [],
+    scriptErrors: [],
   };
 }

@@ -1180,4 +1180,141 @@ describe("WorkspaceStore", () => {
     expect(savedFile).toBe("/Users/test/.rustman/exports/starter.json");
     expect(adapter.files.get(savedFile!)).toBe('{"ok":true}');
   });
+
+  test("Postman v2.1 round-trips collection/folder/request scripts and collection variables", () => {
+    const col: Collection = {
+      id: "col_scripts",
+      name: "Scripted API",
+      scripts: {
+        preRequest: 'console.log("col pre");',
+        postResponse: 'pm.test("col ok", () => pm.response.to.be.success);',
+      },
+      variables: [
+        createEnvVariable("apiBase", "https://api.scripted.test", true, false),
+        createEnvVariable("clientSecret", "s3cr3t", true, true),
+        createEnvVariable("disabledVar", "skip", false, false),
+      ],
+      folders: [
+        {
+          id: "fld_auth",
+          name: "Auth",
+          scripts: {
+            preRequest: 'console.log("fld pre");',
+            postResponse: 'console.log("fld post");',
+          },
+          folders: [],
+          requests: [
+            {
+              id: "req_login",
+              name: "Login",
+              updatedAt: Date.now(),
+              draft: createBlankRequestDraft({
+                name: "Login",
+                method: "POST",
+                url: "{{apiBase}}/login",
+                scripts: {
+                  preRequest: 'pm.request.headers.upsert("X-Step", "login");',
+                  postResponse: 'pm.collectionVariables.set("token", pm.response.json().token);',
+                },
+              }),
+            },
+          ],
+        },
+      ],
+      requests: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    const json = exportPostmanCollectionV21(col);
+    const reimported = importPostmanCollectionV21(json);
+
+    expect(reimported.collection.scripts?.preRequest).toBe('console.log("col pre");');
+    expect(reimported.collection.scripts?.postResponse).toBe(
+      'pm.test("col ok", () => pm.response.to.be.success);',
+    );
+    expect(reimported.collection.variables).toHaveLength(3);
+    expect(reimported.collection.variables?.[1].secret).toBe(true);
+    expect(reimported.collection.variables?.[2].enabled).toBe(false);
+    expect(reimported.collection.folders[0].scripts?.preRequest).toBe(
+      'console.log("fld pre");',
+    );
+    expect(reimported.collection.folders[0].scripts?.postResponse).toBe(
+      'console.log("fld post");',
+    );
+    expect(reimported.collection.folders[0].requests[0].draft.scripts.postResponse).toBe(
+      'pm.collectionVariables.set("token", pm.response.json().token);',
+    );
+  });
+
+  test("WorkspaceStore persists globals, collection scripts/variables, runs 3-tier scripts, and streams console entries", async () => {
+    const adapter = createMemoryStoreAdapter();
+    const ws = createWorkspaceStore(adapter, {
+      skipHydration: true,
+      saveDebounceMs: 10,
+    });
+
+    ws.setGlobalVariables([createEnvVariable("gPrefix", "https://api.ws.test", true, false)]);
+    const col = ws.createCollection("WS Scripts");
+    ws.setCollectionVariables(col.id, [createEnvVariable("cPath", "/users", true, false)]);
+    ws.updateCollectionScripts(col.id, {
+      preRequest: 'console.log("col-pre");',
+      postResponse: 'pm.test("col-status", () => pm.response.to.have.status(200));',
+    });
+    const folder = ws.createFolder(col.id, null, "Users")!;
+    ws.updateFolderScripts(col.id, folder.id, {
+      preRequest: 'console.log("fld-pre");',
+      postResponse: "",
+    });
+    const req = ws.addRequestToCollection(
+      col.id,
+      folder.id,
+      createBlankRequestDraft({
+        name: "List Users",
+        method: "GET",
+        url: "{{gPrefix}}{{cPath}}",
+        scripts: {
+          preRequest: 'console.log("req-pre");',
+          postResponse: 'pm.collectionVariables.set("lastUser", pm.response.json().user);',
+        },
+      }),
+    )!;
+    ws.openCollectionRequest(col.id, folder.id, req);
+
+    expect(ws.resolvedVariablesForActiveTab()).toMatchObject({
+      gPrefix: "https://api.ws.test",
+      cPath: "/users",
+    });
+
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ user: "alice" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch;
+
+      await ws.sendActiveRequest();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    expect(ws.activeTab().testResults).toHaveLength(1);
+    expect(ws.activeTab().testResults[0].passed).toBe(true);
+    expect(ws.consoleEntries().length).toBe(4); // col-pre, fld-pre, req-pre, network
+
+    const updatedCol = ws.collections().find((c) => c.id === col.id);
+    expect(updatedCol?.variables?.find((v) => v.key === "lastUser")?.value).toBe("alice");
+
+    await sleep(30);
+
+    // Reload from persisted snapshot and confirm globals + collection scripts/vars survived
+    const ws2 = createWorkspaceStore(adapter, { saveDebounceMs: 10 });
+    await waitFor(() => ws2.ready());
+    expect(ws2.globals()[0].key).toBe("gPrefix");
+    const restoredCol = ws2.collections().find((c) => c.name === "WS Scripts");
+    expect(restoredCol?.scripts?.preRequest).toBe('console.log("col-pre");');
+    expect(restoredCol?.folders[0].scripts?.preRequest).toBe('console.log("fld-pre");');
+    expect(restoredCol?.variables?.find((v) => v.key === "lastUser")?.value).toBe("alice");
+  });
 });

@@ -387,3 +387,34 @@ test("Modals: Import cURL, Import Postman JSON paste & Picker.pickFiles (valid +
   expect(app.texts()).toContain("Quick Created API");
   expect(app.texts()).toContain("Ping Endpoint");
 });
+
+test("Sidebar Globals & ScopeInspector: edits global vars and collection/folder scripts & collection vars", async () => {
+  const app = await openRustman();
+
+  // 1. Open Collection ScopeInspector via collection action menu
+  await app.press("id:col-menu-0");
+  expect(app.shows("id:sidebar-action-menu")).toBe(true);
+  await app.press("id:col-action-scripts");
+  expect(app.shows("id:workspace-scope-inspector-pane")).toBe(true);
+  expect(app.shows("id:scope-inspector")).toBe(true);
+
+  await app.press("id:scope-script-snippet-pre-log");
+  await app.press("id:scope-tab-variables");
+  expect(app.shows("id:scope-pane-variables")).toBe(true);
+  await app.press("id:col-var-add-btn");
+  await app.type("id:col-var-key-1", "myColVar");
+  await app.type("id:col-var-value-1", "colValue123");
+
+  // Return to Request view
+  await app.press("id:scope-inspector-back-btn");
+  expect(app.shows("id:workspace-request-pane")).toBe(true);
+
+  // 2. Edit Globals in Sidebar Environments section
+  await app.press("id:sidebar-tab-environments");
+  await app.press("id:env-select-globals");
+  expect(app.texts()).toContain("Global Variables");
+  await app.press("id:env-add-var-btn");
+  await app.type("id:env-var-key-0", "globalHost");
+  await app.type("id:env-var-value-0", "https://global.example.com");
+  expect(app.texts().some((t) => t.includes("Globals: 1"))).toBe(true);
+});
