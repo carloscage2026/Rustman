@@ -5,7 +5,7 @@ import type {
   RequestExecutionError,
   ResponseHeader,
 } from "../types/models";
-import { parseSetCookieHeaders } from "./format";
+import { mergeCookieHeaderValue, parseSetCookieHeaders } from "./format";
 import { appendQueryParamToUrl, normalizeRequestUrl } from "./url";
 import {
   findUnresolvedVariables,
@@ -335,6 +335,15 @@ export async function executeHttpRequest(
       if (!explicitHeaderNames.has(keyName.toLowerCase())) {
         headers.set(keyName, resolved.auth.apiKeyValue);
       }
+    }
+
+    // Serialize enabled request cookies and merge with any explicit Cookie header
+    const mergedCookie = mergeCookieHeaderValue(
+      headers.get("cookie"),
+      resolved.cookies,
+    );
+    if (mergedCookie.length > 0) {
+      headers.set("Cookie", mergedCookie);
     }
   } catch (err) {
     return {

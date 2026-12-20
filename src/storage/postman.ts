@@ -1,4 +1,10 @@
-import { applyQueryParamsToUrl, parseQueryParamsFromUrl } from "../engine";
+import {
+  applyQueryParamsToUrl,
+  mergeCookieHeaderValue,
+  parseCookieHeaderString,
+  parseQueryParamsFromUrl,
+  upsertCookieRows,
+} from "../engine";
 import type {
   AuthConfig,
   BodyConfig,
@@ -609,6 +615,25 @@ function exportPostmanVariables(variables?: EnvVariable[]): Record<string, unkno
   });
 }
 
+export function extractCookieHeaderRows(rawHeaders: KeyValueRow[]): {
+  headers: KeyValueRow[];
+  cookies: KeyValueRow[];
+} {
+  const headers: KeyValueRow[] = [];
+  let cookies: KeyValueRow[] = [];
+  for (const h of rawHeaders) {
+    if (h.key.trim().toLowerCase() === "cookie") {
+      cookies = upsertCookieRows(
+        cookies,
+        parseCookieHeaderString(h.value, h.enabled),
+      );
+    } else {
+      headers.push(h);
+    }
+  }
+  return { headers, cookies };
+}
+
 function parsePostmanRequestItem(
   entry: PostmanItem,
   inheritedAuth: AuthConfig | undefined,
@@ -634,7 +659,9 @@ function parsePostmanRequestItem(
 
   const method = normalizeHttpMethod(reqObj.method);
   const { url, params } = parsePostmanUrl(reqObj.url);
-  const headers = parsePostmanHeaders(reqObj.header);
+  const { headers, cookies } = extractCookieHeaderRows(
+    parsePostmanHeaders(reqObj.header),
+  );
   const auth = parsePostmanAuth(reqObj.auth ?? entry.auth, inheritedAuth, scopedWarn);
   const body = parsePostmanBody(reqObj.body, headers, scopedWarn);
   const scripts = parsePostmanEvents(entry.event);
@@ -654,6 +681,7 @@ function parsePostmanRequestItem(
       url,
       params,
       headers,
+      cookies,
       auth,
       body,
       scripts,
@@ -984,7 +1012,16 @@ function exportPostmanBody(body: BodyConfig): Record<string, unknown> | undefine
 
 function exportRequestItem(item: CollectionRequestItem): Record<string, unknown> {
   const { draft } = item;
-  const headers = draft.headers.map((h) => {
+  const headers: Record<string, unknown>[] = [];
+  const explicitEnabledCookies: string[] = [];
+
+  for (const h of draft.headers) {
+    if (h.key.trim().toLowerCase() === "cookie" && h.enabled) {
+      if (h.value.trim().length > 0) {
+        explicitEnabledCookies.push(h.value.trim());
+      }
+      continue;
+    }
     const entry: Record<string, unknown> = {
       key: h.key,
       value: h.value,
@@ -992,8 +1029,34 @@ function exportRequestItem(item: CollectionRequestItem): Record<string, unknown>
     };
     if (!h.enabled) entry.disabled = true;
     if (h.description) entry.description = h.description;
-    return entry;
-  });
+    headers.push(entry);
+  }
+
+  const mergedEnabledCookie = mergeCookieHeaderValue(
+    explicitEnabledCookies.join("; "),
+    draft.cookies,
+  );
+  if (mergedEnabledCookie.length > 0) {
+    headers.push({
+      key: "Cookie",
+      value: mergedEnabledCookie,
+      type: "text",
+    });
+  }
+
+  const disabledCookieRows = (draft.cookies ?? []).filter(
+    (c) => !c.enabled && c.key.trim().length > 0,
+  );
+  if (disabledCookieRows.length > 0) {
+    headers.push({
+      key: "Cookie",
+      value: disabledCookieRows
+        .map((c) => `${c.key.trim()}=${c.value}`)
+        .join("; "),
+      type: "text",
+      disabled: true,
+    });
+  }
 
   const requestObj: Record<string, unknown> = {
     method: draft.method,

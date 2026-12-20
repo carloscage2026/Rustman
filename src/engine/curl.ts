@@ -12,6 +12,11 @@ import {
   createKeyValueRow,
 } from "../types/models";
 import {
+  mergeCookieHeaderValue,
+  parseCookieHeaderString,
+  upsertCookieRows,
+} from "./format";
+import {
   appendQueryParamToUrl,
   applyQueryParamsToUrl,
   parseQueryParamsFromUrl,
@@ -632,20 +637,24 @@ export function parseCurlCommand(input: string): RequestDraft {
     throw new Error("No URL found in cURL command");
   }
 
-  // Merge `-b` cookies into Cookie header (without duplicating if one already exists)
-  if (cookies.length > 0) {
-    const combinedCookie = cookies.join("; ");
-    const existingCookieIdx = headers.findIndex(
-      (h) => h.key.toLowerCase() === "cookie",
-    );
-    if (existingCookieIdx >= 0) {
-      headers[existingCookieIdx] = {
-        ...headers[existingCookieIdx],
-        value: `${headers[existingCookieIdx].value}; ${combinedCookie}`,
-      };
+  // Extract `-H 'Cookie: ...'` headers and `-b` / `--cookie` flags into structured draft.cookies
+  const nonCookieHeaders: KeyValueRow[] = [];
+  let cookieRows: KeyValueRow[] = [];
+  for (const h of headers) {
+    if (h.key.trim().toLowerCase() === "cookie") {
+      cookieRows = upsertCookieRows(
+        cookieRows,
+        parseCookieHeaderString(h.value, h.enabled),
+      );
     } else {
-      headers.push(createKeyValueRow("Cookie", combinedCookie, true));
+      nonCookieHeaders.push(h);
     }
+  }
+  for (const rawCookie of cookies) {
+    cookieRows = upsertCookieRows(
+      cookieRows,
+      parseCookieHeaderString(rawCookie, true),
+    );
   }
 
   const hasData = dataEntries.length > 0;
@@ -667,7 +676,8 @@ export function parseCurlCommand(input: string): RequestDraft {
     name: deriveNameFromUrl(url, method),
     method,
     url: finalUrl,
-    headers,
+    headers: nonCookieHeaders,
+    cookies: cookieRows,
     settings: {
       timeoutMs,
       followRedirects,
@@ -925,11 +935,30 @@ export function generateCurlCommand(
     );
   }
 
-  // User headers
+  // User headers (defer Cookie header so we can merge with structured draft.cookies)
+  const explicitCookieValues: string[] = [];
   for (const h of resolved.headers) {
     const key = h.key.trim();
-    if (h.enabled && key.length > 0) {
-      parts.push(`-H ${shellQuote(`${key}: ${h.value}`)}`);
+    if (!h.enabled || key.length === 0) continue;
+    if (key.toLowerCase() === "cookie") {
+      if (h.value.trim().length > 0) {
+        explicitCookieValues.push(h.value.trim());
+      }
+      continue;
+    }
+    parts.push(`-H ${shellQuote(`${key}: ${h.value}`)}`);
+  }
+
+  const explicitCookieHeader = explicitCookieValues.join("; ");
+  const mergedCookie = mergeCookieHeaderValue(
+    explicitCookieHeader,
+    resolved.cookies,
+  );
+  if (mergedCookie.length > 0) {
+    if (explicitCookieHeader.length > 0) {
+      parts.push(`-H ${shellQuote(`Cookie: ${mergedCookie}`)}`);
+    } else {
+      parts.push(`-b ${shellQuote(mergedCookie)}`);
     }
   }
 

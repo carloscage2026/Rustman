@@ -22,12 +22,16 @@ import {
   generateCurlCommand,
   interpolateDraft,
   interpolateString,
+  mergeCookieHeaderValue,
   minifyJson,
   normalizeRequestUrl,
+  parseCookieHeaderString,
   parseCurlCommand,
   parseQueryParamsFromUrl,
   parseSetCookieHeaders,
+  serializeCookiesToHeader,
   tokenizeJson,
+  upsertCookieRows,
 } from "./index";
 
 // ---------------------------------------------------------------------------
@@ -505,7 +509,11 @@ describe("curl", () => {
     expect(headerMap.get("Content-Type")).toBe("application/json");
     expect(headerMap.get("X-Custom")).toBe('it\'s "quoted"');
     expect(headerMap.get("User-Agent")).toBe("Rustman/1.0");
-    expect(headerMap.get("Cookie")).toBe("sid=123; theme=dark");
+    expect(headerMap.has("Cookie")).toBe(false);
+    expect(draft.cookies.map((c) => [c.key, c.value, c.enabled])).toEqual([
+      ["sid", "123", true],
+      ["theme", "dark", true],
+    ]);
 
     expect(draft.body.mode).toBe("raw");
     expect(draft.body.rawLanguage).toBe("json");
@@ -1252,5 +1260,119 @@ describe("http engine", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  test("request cookies: parse, serialize, merge, interpolate, execute over HTTP, and cURL round-trip", async () => {
+    // 1. Cookie header parsing & serialization helpers
+    const parsed = parseCookieHeaderString(
+      'Cookie: sid=abc==; theme=dark; quoted="a;b"; empty=',
+    );
+    expect(parsed.map((c) => [c.key, c.value, c.enabled])).toEqual([
+      ["sid", "abc==", true],
+      ["theme", "dark", true],
+      ["quoted", '"a;b"', true],
+      ["empty", "", true],
+    ]);
+
+    const serialized = serializeCookiesToHeader([
+      createKeyValueRow("sid", "abc==", true),
+      createKeyValueRow("skip", "1", false),
+      createKeyValueRow("theme", "dark", true),
+    ]);
+    expect(serialized).toBe("sid=abc==; theme=dark");
+
+    // Merge overrides duplicate name while keeping order
+    expect(
+      mergeCookieHeaderValue("a=1; sid=old; b=2", [
+        createKeyValueRow("sid", "new", true),
+        createKeyValueRow("c", "3", true),
+        createKeyValueRow("off", "0", false),
+      ]),
+    ).toBe("a=1; sid=new; b=2; c=3");
+
+    // Upsert updates existing cookie by name and appends new ones
+    const upserted = upsertCookieRows(
+      [createKeyValueRow("sid", "old", true)],
+      [
+        createKeyValueRow("sid", "fresh", true),
+        createKeyValueRow("lang", "zh", true),
+      ],
+    );
+    expect(upserted.map((c) => [c.key, c.value])).toEqual([
+      ["sid", "fresh"],
+      ["lang", "zh"],
+    ]);
+
+    // 2. Variable interpolation in draft.cookies
+    const draft = createBlankRequestDraft({
+      method: "GET",
+      url: "https://api.example.com/profile",
+      headers: [createKeyValueRow("Cookie", "manual=1; sid=stale", true)],
+      cookies: [
+        createKeyValueRow("sid", "{{sessionId}}", true),
+        createKeyValueRow("disabled", "nope", false),
+        createKeyValueRow("locale", "{{lang}}", true),
+      ],
+    });
+    const interpolated = interpolateDraft(draft, {
+      sessionId: "tok_999",
+      lang: "en-US",
+    });
+    expect(interpolated.cookies.map((c) => [c.key, c.value])).toEqual([
+      ["sid", "tok_999"],
+      ["disabled", "nope"],
+      ["locale", "en-US"],
+    ]);
+
+    // 3. executeHttpRequest sends merged Cookie header and captures it in sentRequest
+    const { calls, fetchImpl } = makeMockFetch(
+      () => new Response('{"ok":true}', { status: 200 }),
+    );
+    const res = await executeHttpRequest(draft, {
+      variables: { sessionId: "tok_999", lang: "en-US" },
+      fetchImpl,
+    });
+    expect(res.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    const sentHeaders = new Headers(calls[0].init?.headers);
+    expect(sentHeaders.get("cookie")).toBe("manual=1; sid=tok_999; locale=en-US");
+    if (res.ok) {
+      expect(
+        res.sentRequest.headers.find((h) => h.name.toLowerCase() === "cookie")
+          ?.value,
+      ).toBe("manual=1; sid=tok_999; locale=en-US");
+    }
+
+    // 4. cURL export -> import round-trip preserves cookies cleanly
+    const cookieOnlyDraft = createBlankRequestDraft({
+      method: "GET",
+      url: "https://api.example.com/me",
+      cookies: [
+        createKeyValueRow("sid", "{{sessionId}}", true),
+        createKeyValueRow("theme", "dark", true),
+      ],
+    });
+    const exportedCurl = generateCurlCommand(cookieOnlyDraft, {
+      sessionId: "tok_999",
+    });
+    expect(exportedCurl).toContain("-b 'sid=tok_999; theme=dark'");
+    const reimported = parseCurlCommand(exportedCurl);
+    expect(reimported.headers.some((h) => h.key.toLowerCase() === "cookie")).toBe(
+      false,
+    );
+    expect(reimported.cookies.map((c) => [c.key, c.value])).toEqual([
+      ["sid", "tok_999"],
+      ["theme", "dark"],
+    ]);
+
+    // Parsing -H 'Cookie: ...' also populates draft.cookies
+    const fromHeaderCurl = parseCurlCommand(
+      `curl -H 'Cookie: a=1; b=2==' -H 'Accept: application/json' https://api.example.com/test`,
+    );
+    expect(fromHeaderCurl.headers.map((h) => h.key)).toEqual(["Accept"]);
+    expect(fromHeaderCurl.cookies.map((c) => [c.key, c.value])).toEqual([
+      ["a", "1"],
+      ["b", "2=="],
+    ]);
   });
 });

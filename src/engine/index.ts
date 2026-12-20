@@ -21,9 +21,13 @@ export {
   formatDuration,
   formatJsonPretty,
   formatXmlPretty,
+  mergeCookieHeaderValue,
   minifyJson,
+  parseCookieHeaderString,
   parseSetCookieHeaders,
+  serializeCookiesToHeader,
   tokenizeJson,
+  upsertCookieRows,
 } from "./format";
 export { generateCurlCommand, parseCurlCommand } from "./curl";
 export { encodeBase64Utf8, executeHttpRequest } from "./http";

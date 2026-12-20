@@ -15,6 +15,9 @@ import {
   formatJsonPretty,
   interpolateString,
   minifyJson,
+  parseCookieHeaderString,
+  serializeCookiesToHeader,
+  upsertCookieRows,
 } from "../engine";
 import { resolveRequestScopeChain } from "../state/workspace";
 import { useWorkspace } from "../types/contracts";
@@ -118,14 +121,16 @@ export function RequestBuilder() {
   const ws = useWorkspace();
   const maskSecrets = signal(true);
   const bodyJsonError = signal("");
+  const rawCookieInput = signal("");
 
   const tab = () => ws.activeTab();
   const draft = () => tab().draft;
 
-  // Clear stale JSON syntax banner when switching active tab
+  // Clear stale JSON syntax banner & cookie paste box when switching active tab
   effect(() => {
     ws.activeTabId();
     bodyJsonError.set("");
+    rawCookieInput.set("");
   });
 
   // Live variable resolution for URL preview (Globals < Collection < Env + dynamic $vars)
@@ -152,6 +157,17 @@ export function RequestBuilder() {
       draft().headers.filter(
         (r) => r.enabled && (r.key.trim() !== "" || r.value.trim() !== ""),
       ).length,
+  );
+
+  const enabledCookiesCount = computed(
+    () =>
+      (draft().cookies ?? []).filter(
+        (r) => r.enabled && r.key.trim() !== "",
+      ).length,
+  );
+
+  const serializedCookiePreview = computed(() =>
+    serializeCookiesToHeader(draft().cookies ?? []),
   );
 
   const authBadgeText = computed(() => {
@@ -242,6 +258,9 @@ export function RequestBuilder() {
     } else if (auth.type === "apikey" && auth.apiKeyIn === "header") {
       hints.push(auth.apiKeyName.trim() || "X-API-Key");
     }
+    if (enabledCookiesCount() > 0) {
+      hints.push("Cookie");
+    }
     const method = draft().method;
     const body = draft().body;
     if (method !== "GET" && method !== "HEAD" && body.mode !== "none") {
@@ -285,6 +304,33 @@ export function RequestBuilder() {
       headers: upsertHeaderRows(d.headers, entries),
     }));
     ws.showToast(`Applied ${label} header preset`, "info");
+  }
+
+  function handleParseRawCookies() {
+    const raw = rawCookieInput().trim();
+    if (!raw) {
+      ws.showToast("Enter or paste a Cookie header string first", "info");
+      return;
+    }
+    const parsed = parseCookieHeaderString(raw, true);
+    if (parsed.length === 0) {
+      ws.showToast("No valid cookies found (expected name=value; ...)", "error");
+      return;
+    }
+    ws.updateActiveDraft((d) => ({
+      ...d,
+      cookies: upsertCookieRows(d.cookies, parsed),
+    }));
+    rawCookieInput.set("");
+    ws.showToast(
+      `Parsed ${parsed.length} cookie${parsed.length === 1 ? "" : "s"}`,
+      "success",
+    );
+  }
+
+  function handleClearAllCookies() {
+    ws.updateActiveDraft((d) => ({ ...d, cookies: [] }));
+    ws.showToast("Cleared request cookies", "info");
   }
 
   function handleBeautifyJson() {
@@ -577,6 +623,35 @@ export function RequestBuilder() {
             >
               <Text class="text-[10px] font-mono font-semibold text-primary">
                 {String(enabledHeadersCount())}
+              </Text>
+            </View>
+          </Tab>
+
+          <Tab
+            testID="req-tab-cookies"
+            selected={tab().activeRequestTab === "cookies"}
+            onPress={() => ws.setActiveRequestSubTab("cookies")}
+            class="flex-row items-center gap-1.5 pb-2 border-b-2 border-transparent selected:border-primary"
+          >
+            <Text
+              class={`text-xs font-medium ${
+                tab().activeRequestTab === "cookies"
+                  ? "text-foreground"
+                  : "text-muted-foreground"
+              }`}
+            >
+              Cookies
+            </Text>
+            <View
+              testID="req-tab-cookies-badge"
+              class={
+                enabledCookiesCount() > 0
+                  ? "rounded-full bg-primary/15 px-1.5 py-0.5"
+                  : "hidden"
+              }
+            >
+              <Text class="text-[10px] font-mono font-semibold text-primary">
+                {String(enabledCookiesCount())}
               </Text>
             </View>
           </Tab>
@@ -967,6 +1042,76 @@ export function RequestBuilder() {
             addLabel="+ Add Header"
             testIDPrefix="headers"
             emptyHint="Add custom HTTP headers or apply a quick preset above."
+          />
+        </Visible>
+
+        {/* 3b. COOKIES */}
+        <Visible
+          when={tab().activeRequestTab === "cookies"}
+          testID="req-pane-cookies"
+          class="flex-col flex-1 gap-1.5"
+        >
+          <View class="flex-row items-center gap-1.5 pb-1">
+            <Input
+              testID="cookies-raw-input"
+              value={rawCookieInput()}
+              placeholder="Paste raw Cookie header (e.g. session=abc; theme=dark)"
+              autoCapitalize="none"
+              autoCorrect={false}
+              submitBehavior="submit"
+              onChange={({ value }) => rawCookieInput.set(value)}
+              onSubmit={handleParseRawCookies}
+              class="flex-1 rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
+            />
+            <AppButton
+              testID="cookies-raw-parse-btn"
+              label="Parse"
+              variant="secondary"
+              size="xs"
+              onPress={handleParseRawCookies}
+            />
+            <View
+              class={(draft().cookies ?? []).length > 0 ? "" : "hidden"}
+            >
+              <AppButton
+                testID="cookies-clear-btn"
+                label="Clear All"
+                variant="ghost"
+                size="xs"
+                onPress={handleClearAllCookies}
+              />
+            </View>
+          </View>
+
+          <View
+            testID="cookies-preview-bar"
+            class={
+              serializedCookiePreview()
+                ? "flex-row items-center gap-2 rounded border border-border/70 bg-muted/40 px-2 py-1"
+                : "hidden"
+            }
+          >
+            <Text class="text-[10px] font-semibold uppercase text-muted-foreground">
+              Cookie
+            </Text>
+            <Text
+              testID="cookies-preview-text"
+              class="flex-1 text-[11px] font-mono text-foreground line-clamp-1"
+            >
+              {serializedCookiePreview()}
+            </Text>
+          </View>
+
+          <KeyValueTable
+            rows={draft().cookies ?? []}
+            onChange={(rows) =>
+              ws.updateActiveDraft((d) => ({ ...d, cookies: rows }))
+            }
+            keyPlaceholder="Cookie Name"
+            valuePlaceholder="Cookie Value"
+            addLabel="+ Add Cookie"
+            testIDPrefix="cookies"
+            emptyHint="Add request cookies below or paste a raw Cookie header string above. Supports {{variable}} interpolation."
           />
         </Visible>
 

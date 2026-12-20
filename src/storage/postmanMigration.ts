@@ -54,6 +54,7 @@ import {
   hasAnyScript,
 } from "../types/models";
 import {
+  extractCookieHeaderRows,
   extractDescription,
   inferRawBodyLanguage,
   isPlainObject,
@@ -913,7 +914,7 @@ function parseV1RequestItem(
   const scopedWarn = onWarning
     ? (msg: string) => onWarning(`Request "${name}": ${msg}`)
     : undefined;
-  const headers = parseV1Headers(req);
+  const { headers, cookies } = extractCookieHeaderRows(parseV1Headers(req));
   const auth = parseV1Auth(
     req.auth,
     req.currentHelper,
@@ -934,6 +935,7 @@ function parseV1RequestItem(
       url,
       params,
       headers,
+      cookies,
       auth,
       body,
       scripts,
@@ -1171,6 +1173,7 @@ function parseHistoryArray(
     let url = "";
     let params: KeyValueRow[] = [];
     let headers: KeyValueRow[] = [];
+    let cookies: KeyValueRow[] = [];
     let auth: AuthConfig = createDefaultAuth();
     let body: BodyConfig = createDefaultBody();
     let scripts: ScriptConfig = createDefaultScripts();
@@ -1180,7 +1183,11 @@ function parseHistoryArray(
       const parsedUrl = parsePostmanUrl(reqObj.url);
       url = parsedUrl.url;
       params = parsedUrl.params;
-      headers = parsePostmanHeaders(reqObj.header ?? reqObj.headers);
+      const extracted = extractCookieHeaderRows(
+        parsePostmanHeaders(reqObj.header ?? reqObj.headers),
+      );
+      headers = extracted.headers;
+      cookies = extracted.cookies;
       auth = parsePostmanAuth(reqObj.auth);
       body = parsePostmanBody(reqObj.body, headers);
       scripts = parsePostmanEvents(item.event ?? item.events);
@@ -1188,7 +1195,9 @@ function parseHistoryArray(
       const parsedUrl = parseV1UrlAndParams(item);
       url = parsedUrl.url;
       params = parsedUrl.params;
-      headers = parseV1Headers(item);
+      const extracted = extractCookieHeaderRows(parseV1Headers(item));
+      headers = extracted.headers;
+      cookies = extracted.cookies;
       auth = parseV1Auth(item.auth, item.currentHelper, item.helperAttributes, undefined);
       body = parseV1Body(item, headers);
       scripts = parseV1Scripts(item);
@@ -1243,6 +1252,7 @@ function parseHistoryArray(
         url,
         params,
         headers,
+        cookies,
         auth,
         body,
         scripts,

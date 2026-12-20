@@ -877,6 +877,7 @@ function buildDraftFromSendRequestArg(arg: unknown): RequestDraft {
     url: "",
     params: [],
     headers: [],
+    cookies: [],
     auth: {
       type: "none",
       bearerToken: "",

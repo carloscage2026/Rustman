@@ -322,6 +322,11 @@ export function interpolateDraft(
     key: interpolateString(h.key, variables),
     value: interpolateString(h.value, variables),
   }));
+  cloned.cookies = (cloned.cookies ?? []).map((c) => ({
+    ...c,
+    key: interpolateString(c.key, variables),
+    value: interpolateString(c.value, variables),
+  }));
   cloned.auth = {
     ...cloned.auth,
     bearerToken: interpolateString(cloned.auth.bearerToken, variables),

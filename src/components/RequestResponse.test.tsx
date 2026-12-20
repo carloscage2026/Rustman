@@ -441,3 +441,65 @@ test("Scripts, Test Results & ConsoleDrawer: edits scripts, inserts snippets, ru
   await app.press("id:console-clear-btn");
   expect(app.shows("id:console-empty-state")).toBe(true);
 });
+
+test("RequestBuilder Cookies tab & ResponseViewer Use in Request: add, parse raw Cookie string, send, and apply response cookies", async () => {
+  const app = await open(APP_ENTRY, {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      "GET https://api.rustman.test/v1/cookie-echo": {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "set-cookie": "server_tok=xyz789; Path=/; HttpOnly",
+        },
+        body: { ok: true },
+      },
+    },
+  });
+
+  await app.press("id:tabbar-new-btn");
+  await app.type("id:request-url-input", "https://api.rustman.test/v1/cookie-echo");
+
+  // Switch to Cookies sub-tab
+  await app.press("id:req-tab-cookies");
+  expect(app.shows("id:req-pane-cookies")).toBe(true);
+  expect(app.shows("id:req-tab-cookies-badge")).toBe(false);
+
+  // Paste raw Cookie string and parse
+  await app.type("id:cookies-raw-input", "Cookie: sid=abc123; theme=dark");
+  await app.press("id:cookies-raw-parse-btn");
+  expect(app.value("id:cookies-key-0")).toBe("sid");
+  expect(app.value("id:cookies-value-0")).toBe("abc123");
+  expect(app.value("id:cookies-key-1")).toBe("theme");
+  expect(app.value("id:cookies-value-1")).toBe("dark");
+  expect(app.shows("id:req-tab-cookies-badge")).toBe(true);
+  expect(app.shows("id:cookies-preview-bar")).toBe(true);
+  expect(app.texts()).toContain("sid=abc123; theme=dark");
+
+  // Headers tab shows Auto: Cookie hint
+  await app.press("id:req-tab-headers");
+  expect(app.texts().some((t) => t.includes("Auto:") && t.includes("Cookie"))).toBe(
+    true,
+  );
+
+  // Send request and inspect response Cookies -> click Use in Request
+  await app.press("id:request-send-btn");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("200")));
+
+  await app.press("id:res-tab-cookies");
+  expect(app.shows("id:res-pane-cookies")).toBe(true);
+  expect(app.shows("id:res-apply-cookies-btn")).toBe(true);
+  await app.press("id:res-apply-cookies-btn");
+
+  // Verify response cookie was upserted into Request Cookies tab
+  await app.press("id:req-tab-cookies");
+  expect(app.value("id:cookies-key-2")).toBe("server_tok");
+  expect(app.value("id:cookies-value-2")).toBe("xyz789");
+
+  // Clear All clears all cookies
+  await app.press("id:cookies-clear-btn");
+  expect(app.shows("id:req-tab-cookies-badge")).toBe(false);
+  expect(app.shows("id:cookies-preview-bar")).toBe(false);
+});

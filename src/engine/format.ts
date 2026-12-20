@@ -1,4 +1,5 @@
-import type { JsonToken, ParsedCookie } from "../types/models";
+import type { JsonToken, KeyValueRow, ParsedCookie } from "../types/models";
+import { createKeyValueRow } from "../types/models";
 
 export function formatJsonPretty(
   input: string,
@@ -551,4 +552,121 @@ export function parseSetCookieHeaders(rawHeaders: string[]): ParsedCookie[] {
     }
   }
   return result;
+}
+
+/**
+ * Parses a raw HTTP request `Cookie` header string (with or without a leading
+ * `Cookie:` prefix) into structured `KeyValueRow` entries.
+ */
+export function parseCookieHeaderString(
+  raw: string,
+  enabled = true,
+): KeyValueRow[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  const cleaned = trimmed.replace(/^cookie\s*:\s*/i, "").trim();
+  if (!cleaned) return [];
+
+  const segments = splitSemicolonsOutsideQuotes(cleaned);
+  const rows: KeyValueRow[] = [];
+
+  for (const seg of segments) {
+    const part = seg.trim();
+    if (!part) continue;
+    const eqIdx = part.indexOf("=");
+    if (eqIdx === 0) continue;
+    const name = (eqIdx > 0 ? part.slice(0, eqIdx) : part).trim();
+    if (!name) continue;
+    const value = eqIdx > 0 ? part.slice(eqIdx + 1).trim() : "";
+    rows.push(createKeyValueRow(name, value, enabled));
+  }
+
+  return rows;
+}
+
+/**
+ * Serializes enabled request cookie rows into a single RFC 6265 `Cookie`
+ * header value (`name1=value1; name2=value2`).
+ */
+export function serializeCookiesToHeader(
+  cookies: readonly KeyValueRow[] | null | undefined,
+): string {
+  if (!cookies || cookies.length === 0) return "";
+  const parts: string[] = [];
+  for (const c of cookies) {
+    const name = c.key.trim();
+    if (c.enabled && name.length > 0) {
+      parts.push(`${name}=${c.value}`);
+    }
+  }
+  return parts.join("; ");
+}
+
+/**
+ * Merges an existing explicit `Cookie` header value with enabled structured
+ * cookie rows into a single `Cookie` header string. Structured cookie rows
+ * override same-name entries in the existing header while preserving order.
+ */
+export function mergeCookieHeaderValue(
+  existingHeader: string | null | undefined,
+  cookies: readonly KeyValueRow[] | null | undefined,
+): string {
+  const active = (cookies ?? []).filter(
+    (c) => c.enabled && c.key.trim().length > 0,
+  );
+  const existingTrimmed = (existingHeader ?? "").trim();
+
+  if (active.length === 0) return existingTrimmed;
+  if (!existingTrimmed) return serializeCookiesToHeader(active);
+
+  const merged: Array<{ name: string; pair: string }> = [];
+  const existingSegments = splitSemicolonsOutsideQuotes(existingTrimmed);
+  for (const seg of existingSegments) {
+    const part = seg.trim();
+    if (!part) continue;
+    const eqIdx = part.indexOf("=");
+    const name = (eqIdx >= 0 ? part.slice(0, eqIdx) : part).trim();
+    merged.push({ name, pair: part });
+  }
+
+  for (const c of active) {
+    const name = c.key.trim();
+    const pair = `${name}=${c.value}`;
+    const existingIdx = merged.findIndex((entry) => entry.name === name);
+    if (existingIdx >= 0) {
+      merged[existingIdx] = { name, pair };
+    } else {
+      merged.push({ name, pair });
+    }
+  }
+
+  return merged.map((entry) => entry.pair).join("; ");
+}
+
+/**
+ * Upserts incoming cookie rows into an existing list by trimmed cookie name,
+ * preserving IDs for updated entries and appending new ones.
+ */
+export function upsertCookieRows(
+  existing: readonly KeyValueRow[] | null | undefined,
+  incoming: readonly KeyValueRow[],
+): KeyValueRow[] {
+  const next = (existing ?? []).map((r) => ({ ...r }));
+  for (const row of incoming) {
+    const name = row.key.trim();
+    if (!name) continue;
+    const existingIdx = next.findIndex((r) => r.key.trim() === name);
+    if (existingIdx >= 0) {
+      next[existingIdx] = {
+        ...next[existingIdx],
+        key: name,
+        value: row.value,
+        enabled: row.enabled,
+      };
+    } else {
+      next.push(createKeyValueRow(name, row.value, row.enabled, row.description ?? ""));
+    }
+  }
+  return next;
 }

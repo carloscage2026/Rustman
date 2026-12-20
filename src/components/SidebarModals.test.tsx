@@ -321,6 +321,10 @@ test("Modals: Import cURL, Import Postman JSON paste & Picker.pickFiles (valid +
   expect(app.shows("id:import-dialog")).toBe(false);
   expect(app.texts()).toContain("Imported Billing API");
 
+  // Sidebar Collections header should not render duplicate Migrate / Import buttons (already in TopBar)
+  expect(app.shows("id:sidebar-import-postman-btn")).toBe(false);
+  expect(app.shows("id:sidebar-migrate-postman-btn")).toBe(false);
+
   // 3. Import Postman v2.1 via Picker.pickFiles: invalid file -> live error; valid file -> imports
   app.onPick(() => [
     {
@@ -329,8 +333,9 @@ test("Modals: Import cURL, Import Postman JSON paste & Picker.pickFiles (valid +
       data: new TextEncoder().encode("{ broken"),
     },
   ]);
-  await app.press("id:sidebar-import-postman-btn");
+  await app.press("id:topbar-import-btn");
   expect(app.shows("id:import-dialog")).toBe(true);
+  await app.press("id:import-tab-postman");
   await app.press("id:import-postman-file-btn");
   await app.waitFor("id:import-error");
   expect(app.texts().some((t) => t.includes("broken.json"))).toBe(true);

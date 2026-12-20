@@ -127,10 +127,14 @@ async function openRustman() {
   });
 }
 
-test("MigrationWizard: opens from TopBar, Sidebar, and Import modal Postman tab", async () => {
+test("MigrationWizard: opens from TopBar and Import modal Postman tab (not duplicated in Sidebar header)", async () => {
   const app = await openRustman();
 
-  // 1. Open from TopBar & close
+  // Duplicate Migrate button is removed from Sidebar Collections header
+  expect(app.shows("id:sidebar-migrate-postman-btn")).toBe(false);
+  expect(app.shows("id:sidebar-import-postman-btn")).toBe(false);
+
+  // 1. Open from TopBar & close via Cancel
   expect(app.shows("id:migration-wizard-dialog")).toBe(false);
   await app.press("id:topbar-migrate-btn");
   expect(app.shows("id:migration-wizard-dialog")).toBe(true);
@@ -138,8 +142,8 @@ test("MigrationWizard: opens from TopBar, Sidebar, and Import modal Postman tab"
   await app.press("id:migration-cancel-btn");
   expect(app.shows("id:migration-wizard-dialog")).toBe(false);
 
-  // 2. Open from Sidebar & close via dialog X
-  await app.press("id:sidebar-migrate-postman-btn");
+  // 2. Open from TopBar & close via dialog X
+  await app.press("id:topbar-migrate-btn");
   expect(app.shows("id:migration-wizard-dialog")).toBe(true);
   await app.press("id:migration-wizard-dialog-close");
   expect(app.shows("id:migration-wizard-dialog")).toBe(false);

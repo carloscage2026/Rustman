@@ -18,9 +18,11 @@ import {
   formatScriptSourceLabel,
   interpolateString,
   tokenizeJson,
+  upsertCookieRows,
 } from "../engine";
 import { useWorkspace } from "../types/contracts";
 import type { JsonToken, JsonTokenType, RequestErrorKind } from "../types/models";
+import { createKeyValueRow } from "../types/models";
 import { AppButton, EmptyState, StatusBadge, Visible } from "./ui";
 
 const MAX_HIGHLIGHT_TOKENS = 2500;
@@ -182,6 +184,29 @@ export function ResponseViewer() {
     } catch {
       ws.showToast("Failed to copy header", "error");
     }
+  }
+
+  function handleApplyCookiesToRequest() {
+    const list = cookiesList();
+    if (list.length === 0) {
+      ws.showToast("No response cookies to apply", "info");
+      return;
+    }
+    const incoming = list
+      .filter((c) => c.name.trim().length > 0)
+      .map((c) => createKeyValueRow(c.name, c.value, true));
+    if (incoming.length === 0) {
+      ws.showToast("No valid response cookies to apply", "info");
+      return;
+    }
+    ws.updateActiveDraft((d) => ({
+      ...d,
+      cookies: upsertCookieRows(d.cookies, incoming),
+    }));
+    ws.showToast(
+      `Applied ${incoming.length} cookie${incoming.length === 1 ? "" : "s"} to request`,
+      "success",
+    );
   }
 
   return (
@@ -463,6 +488,22 @@ export function ResponseViewer() {
               variant="secondary"
               size="xs"
               onPress={() => void handleCopyHeaders()}
+            />
+          </View>
+
+          <View
+            class={
+              tab().activeResponseTab === "cookies" && cookiesList().length > 0
+                ? "flex-row items-center"
+                : "hidden"
+            }
+          >
+            <AppButton
+              testID="res-apply-cookies-btn"
+              label="Use in Request"
+              variant="secondary"
+              size="xs"
+              onPress={handleApplyCookiesToRequest}
             />
           </View>
         </View>

@@ -162,6 +162,7 @@ export interface RequestDraft {
   url: string;
   params: KeyValueRow[];
   headers: KeyValueRow[];
+  cookies: KeyValueRow[];
   auth: AuthConfig;
   body: BodyConfig;
   settings: RequestSettings;
@@ -219,6 +220,7 @@ export type RequestSubTab =
   | "params"
   | "auth"
   | "headers"
+  | "cookies"
   | "body"
   | "scripts"
   | "settings";
@@ -477,6 +479,7 @@ export function createBlankRequestDraft(
     url: overrides?.url ?? "",
     params: overrides?.params ? overrides.params.map((r) => ({ ...r })) : [],
     headers: overrides?.headers ? overrides.headers.map((r) => ({ ...r })) : [],
+    cookies: overrides?.cookies ? overrides.cookies.map((r) => ({ ...r })) : [],
     auth: { ...createDefaultAuth(), ...(overrides?.auth ?? {}) },
     body: {
       ...createDefaultBody(),
@@ -504,6 +507,7 @@ export function cloneRequestDraft(
     url: draft.url,
     params: draft.params.map((r) => ({ ...r })),
     headers: draft.headers.map((r) => ({ ...r })),
+    cookies: (draft.cookies ?? []).map((r) => ({ ...r })),
     auth: { ...draft.auth },
     body: {
       mode: draft.body.mode,

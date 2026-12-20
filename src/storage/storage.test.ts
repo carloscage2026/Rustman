@@ -1317,4 +1317,94 @@ describe("WorkspaceStore", () => {
     expect(restoredCol?.folders[0].scripts?.preRequest).toBe('console.log("fld-pre");');
     expect(restoredCol?.variables?.find((v) => v.key === "lastUser")?.value).toBe("alice");
   });
+
+  test("persists request cookies, hydrates legacy drafts without cookies, and round-trips Postman v2.1 Cookie headers", async () => {
+    // 1. Legacy snapshot without `draft.cookies` hydrates with empty cookies array
+    const adapter = createMemoryStoreAdapter();
+    await adapter.writeJson(WORKSPACE_STORAGE_KEY, {
+      version: 2,
+      collections: [
+        {
+          id: "col_legacy",
+          name: "Legacy",
+          folders: [],
+          requests: [
+            {
+              id: "req_legacy",
+              name: "Old Request",
+              updatedAt: 1000,
+              draft: {
+                name: "Old Request",
+                method: "GET",
+                url: "https://example.com/old",
+                params: [],
+                headers: [],
+              },
+            },
+          ],
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ],
+      history: [],
+      environments: [],
+      activeEnvId: null,
+    });
+
+    const ws = createWorkspaceStore(adapter, { saveDebounceMs: 10 });
+    await waitFor(() => ws.ready());
+    expect(ws.collections()[0].requests[0].draft.cookies).toEqual([]);
+
+    // 2. Saving a request with cookies persists and reloads intact
+    ws.updateActiveDraft((d) => ({
+      ...d,
+      cookies: [
+        createKeyValueRow("sid", "abc123", true),
+        createKeyValueRow("debug", "1", false),
+      ],
+    }));
+    ws.saveActiveTab();
+    await sleep(30);
+
+    const wsReloaded = createWorkspaceStore(adapter, { saveDebounceMs: 10 });
+    await waitFor(() => wsReloaded.ready());
+    expect(
+      wsReloaded.collections()[0].requests[0].draft.cookies.map((c) => [
+        c.key,
+        c.value,
+        c.enabled,
+      ]),
+    ).toEqual([
+      ["sid", "abc123", true],
+      ["debug", "1", false],
+    ]);
+
+    // 3. Postman v2.1 export -> import round-trip extracts Cookie header into draft.cookies
+    const exported = exportPostmanCollectionV21(wsReloaded.collections()[0]);
+    const parsedJson = JSON.parse(exported) as {
+      item: Array<{ request: { header: Array<{ key: string; value: string; disabled?: boolean }> } }>;
+    };
+    const exportedHeaders = parsedJson.item[0].request.header;
+    expect(exportedHeaders).toContainEqual({
+      key: "Cookie",
+      value: "sid=abc123",
+      type: "text",
+    });
+    expect(exportedHeaders).toContainEqual({
+      key: "Cookie",
+      value: "debug=1",
+      type: "text",
+      disabled: true,
+    });
+
+    const reimported = importPostmanCollectionV21(exported);
+    const reqDraft = reimported.collection.requests[0].draft;
+    expect(reqDraft.headers.some((h) => h.key.toLowerCase() === "cookie")).toBe(
+      false,
+    );
+    expect(reqDraft.cookies.map((c) => [c.key, c.value, c.enabled])).toEqual([
+      ["sid", "abc123", true],
+      ["debug", "1", false],
+    ]);
+  });
 });

@@ -696,21 +696,6 @@ export function Sidebar() {
           </Text>
           <View class="flex-row items-center gap-1">
             <AppButton
-              testID="sidebar-migrate-postman-btn"
-              label="Migrate"
-              variant="ghost"
-              size="xs"
-              accessibilityLabel="Migrate from Postman"
-              onPress={() => ws.openMigrationWizard()}
-            />
-            <AppButton
-              testID="sidebar-import-postman-btn"
-              label="Import"
-              variant="ghost"
-              size="xs"
-              onPress={() => ws.openImportModal("postman")}
-            />
-            <AppButton
               testID="sidebar-new-collection-btn"
               label="+ New"
               variant="secondary"
