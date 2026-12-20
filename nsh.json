@@ -1,8 +1,8 @@
 {
   "name": "Rustman",
   "id": "com.rustman.app",
-  "version": "1.1.0",
-  "build": 2,
+  "version": "1.2.0",
+  "build": 3,
   "icon": "assets/icon.png",
   "dataDir": "${homeDir}/.rustman",
   "appearance": "dark",
@@ -80,6 +80,13 @@
       }
     }
   },
+  "updater": {
+    "github": "carloscage2026/Rustman",
+    "channels": {
+      "beta": "https://github.com/carloscage2026/Rustman/releases/download/beta/latest.json"
+    },
+    "publicKey": "9qXfSvJxnlnMPkygH3viDhEpCOoC0dThOlyupsVQlnQ="
+  },
   "capabilities": {
     "network": {
       "hosts": ["*"]
@@ -96,6 +103,9 @@
     "clipboard": true,
     "picker": true,
     "homeDir": true,
-    "application": true
+    "application": true,
+    "openUrl": {
+      "schemes": ["https"]
+    }
   }
 }

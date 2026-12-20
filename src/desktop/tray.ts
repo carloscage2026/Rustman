@@ -22,6 +22,7 @@ import appIcon from "../../assets/icon.png";
 
 export interface SystemTrayOptions {
   onNewTab: () => void;
+  onCheckForUpdates?: () => void;
 }
 
 function captureMainWindow(): WindowRef | null {
@@ -70,6 +71,15 @@ export function setupSystemTray(options: SystemTrayOptions): void {
               options.onNewTab();
             },
           },
+          options.onCheckForUpdates
+            ? {
+                label: "Check for Updates…",
+                onSelect: () => {
+                  showMainWindow();
+                  options.onCheckForUpdates?.();
+                },
+              }
+            : null,
           { type: "separator" },
           {
             label: "Quit Rustman",

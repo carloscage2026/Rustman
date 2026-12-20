@@ -20,6 +20,7 @@ import { Button } from "nsh/base";
 import appIcon from "../../assets/icon.png";
 import { useWorkspace } from "../types/contracts";
 import type { EnvVariable } from "../types/models";
+import { useUpdater } from "../updater";
 import { AppButton, DropdownMenu } from "./ui";
 
 const NO_ENV_VALUE = "__none__";
@@ -45,6 +46,7 @@ function sanitizeSlug(raw: string): string {
 
 export function TopBar() {
   const ws = useWorkspace();
+  const updater = useUpdater();
   const previewOpen = signal(false);
   const previewTriggerRef = signal<ViewRef | null>(null);
 
@@ -320,6 +322,42 @@ export function TopBar() {
         </View>
 
         <View class="w-px h-5 bg-border mx-0.5" />
+
+        <Button
+          testID="topbar-update-btn"
+          accessibilityLabel="Software Updates"
+          tooltip="Check for updates and switch Stable / Beta channel"
+          onPress={() => updater.openModal()}
+          class={`flex-row items-center gap-1.5 rounded-(--radius) border px-2 py-1 hover:bg-accent ${
+            updater.hasActionableUpdate()
+              ? "border-primary/60 bg-primary/15"
+              : "border-transparent bg-transparent"
+          }`}
+        >
+          <View
+            testID="topbar-update-dot"
+            class={
+              updater.hasActionableUpdate()
+                ? "w-1.5 h-1.5 rounded-full bg-primary"
+                : updater.channel() === "beta"
+                  ? "w-1.5 h-1.5 rounded-full bg-amber-400"
+                  : "hidden"
+            }
+          />
+          <Text
+            class={`text-[11px] font-medium ${
+              updater.hasActionableUpdate()
+                ? "text-primary font-semibold"
+                : "text-muted-foreground"
+            }`}
+          >
+            {updater.hasActionableUpdate()
+              ? updater.status() === "scheduled-on-quit"
+                ? "Update Ready"
+                : "Update"
+              : "Updates"}
+          </Text>
+        </Button>
 
         <AppButton
           testID="topbar-theme-btn"

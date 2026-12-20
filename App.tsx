@@ -20,13 +20,24 @@ import { AppButton, ToastBanner, Visible } from "./src/components/ui";
 import { setupSystemTray } from "./src/desktop/tray";
 import { createWorkspaceStore } from "./src/state/workspace";
 import { WorkspaceContext } from "./src/types/contracts";
+import { createUpdaterStore, UpdaterContext } from "./src/updater";
 
 function WorkspaceShell() {
   const ws = createWorkspaceStore();
+  const updater = createUpdaterStore({
+    onNotify: (text, kind) => ws.showToast(text, kind),
+  });
+
+  // Trigger non-blocking quiet update check on startup (packaged builds only)
+  void updater.runStartupCheck();
 
   // Register system tray icon (shares assets/icon.png with app icon & TopBar)
   setupSystemTray({
     onNewTab: () => ws.newTab(),
+    onCheckForUpdates: () => {
+      updater.openModal();
+      void updater.checkForUpdates({ quiet: false });
+    },
   });
 
   // Global keyboard shortcuts (automatically cleaned up on unmount)
@@ -55,7 +66,8 @@ function WorkspaceShell() {
   );
 
   return (
-    <WorkspaceContext.Provider value={ws}>
+    <UpdaterContext.Provider value={updater}>
+      <WorkspaceContext.Provider value={ws}>
       <View
         testID="rustman-root"
         class="flex-col flex-1 bg-background text-foreground"
@@ -123,7 +135,8 @@ function WorkspaceShell() {
         <Modals />
         <ToastBanner />
       </View>
-    </WorkspaceContext.Provider>
+      </WorkspaceContext.Provider>
+    </UpdaterContext.Provider>
   );
 }
 

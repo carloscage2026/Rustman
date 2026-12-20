@@ -24,6 +24,7 @@ import type { CollectionFolder, ImportModalMode } from "../types/models";
 import type { DropdownOption } from "./ui";
 import { AppButton, DropdownMenu, ModalDialog, Visible } from "./ui";
 import { MigrationWizardModal } from "./MigrationWizardModal";
+import { UpdateModal } from "./UpdateModal";
 
 const ROOT_FOLDER_VALUE = "__root__";
 const NO_COLLECTION_VALUE = "__none__";
@@ -802,6 +803,11 @@ export function Modals() {
       {/* 5. POSTMAN ONE-CLICK MIGRATION WIZARD                               */}
       {/* ------------------------------------------------------------------- */}
       <MigrationWizardModal />
+
+      {/* ------------------------------------------------------------------- */}
+      {/* 6. SOFTWARE UPDATE MODAL (STABLE & BETA CHANNELS)                   */}
+      {/* ------------------------------------------------------------------- */}
+      <UpdateModal />
     </>
   );
 }

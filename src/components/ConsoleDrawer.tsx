@@ -24,6 +24,7 @@ import {
   formatScriptSourceLabel,
 } from "../engine";
 import { useWorkspace } from "../types/contracts";
+import { useUpdater } from "../updater";
 import type {
   ConsoleEntry,
   ConsoleLogEntry,
@@ -136,6 +137,7 @@ function formatEntryForCopy(entry: ConsoleEntry): string {
 
 export function StatusBar() {
   const ws = useWorkspace();
+  const updater = useUpdater();
 
   const lastEntry = computed<ConsoleEntry | null>(() => {
     const list = ws.consoleEntries();
@@ -228,6 +230,33 @@ export function StatusBar() {
         <Text class="text-[10px] font-mono text-muted-foreground/70">
           Cmd+Alt+C
         </Text>
+        <Button
+          testID="statusbar-update-btn"
+          accessibilityLabel="Software Updates"
+          onPress={() => updater.openModal()}
+          class="flex-row items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent"
+        >
+          <View
+            class={
+              updater.hasActionableUpdate()
+                ? "w-1.5 h-1.5 rounded-full bg-primary"
+                : updater.channel() === "beta"
+                  ? "w-1.5 h-1.5 rounded-full bg-amber-400"
+                  : "hidden"
+            }
+          />
+          <Text
+            class={`text-[10px] font-mono ${
+              updater.hasActionableUpdate()
+                ? "text-primary font-semibold"
+                : "text-muted-foreground"
+            }`}
+          >
+            {updater.hasActionableUpdate() && updater.availableUpdate()
+              ? `Update v${updater.availableUpdate()!.version}`
+              : `${updater.currentVersionLabel()} · ${updater.channel() === "beta" ? "Beta" : "Stable"}`}
+          </Text>
+        </Button>
       </View>
     </View>
   );

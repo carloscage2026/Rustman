@@ -117,26 +117,38 @@ nsh package --target macos
 
 ---
 
-## Releases (Stable & Beta)
+## Releases & Auto-Updates (Stable & Beta)
 
-GitHub Actions (`.github/workflows/release.yml`) builds **macOS (`arm64` + `x86_64` `.dmg` & `.zip`)** and **Windows (`x86_64` `.zip`)** packages along with `SHA256SUMS.txt`.
+Rustman uses NSH 0.8.1's native `nsh/updater` module with **Ed25519 signed manifests** (`latest.json` + `latest.json.sig`) and **zstd delta patches** (`--previous`).
 
-### Tag-based Releases
+### In-App Auto-Updater
+- Open **Software Updates** from the Top Bar (`Updates`), Status Bar (`vX.Y.Z · Stable/Beta`), or System Tray (`Check for Updates…`).
+- Switch between **Stable** (GitHub `/releases/latest/download/latest.json`) and **Beta (Pre-release)** (rolling `beta` pre-release feed `/releases/download/beta/latest.json`).
+- Switching back from Beta to Stable never downgrades; the app waits for the next SemVer-newer Stable release.
+- Supports quiet startup checks (toggleable), Skip This Version, download progress tracking, **Install & Restart**, and **Install on Quit**.
+
+### GitHub Actions Release Pipeline
+`.github/workflows/release.yml` builds **macOS (`arm64` + `x86_64` `.tar.gz`, `.dmg`, `.zip`)** and **Windows (`x86_64` `.zip`)** packages, signs `latest.json` with `NSH_UPDATER_PRIVATE_KEY`, generates delta patches against the previous release when available, and publishes `SHA256SUMS.txt`.
+
+#### Required Signing Secret
+- `NSH_UPDATER_PRIVATE_KEY`: Ed25519 private key (`.secret` from `nsh keygen`) matching `"updater.publicKey"` in `nsh.json`.
+
+#### Tag-based Releases
 1. Update `"version"` in `nsh.json` and commit to `main`.
 2. Push a SemVer tag:
-   - **Stable release (marked Latest):**
+   - **Stable release (marked Latest; also graduates the rolling `beta` feed if newer):**
      ```bash
-     git tag v1.0.0 && git push origin v1.0.0
+     git tag v1.2.0 && git push origin v1.2.0
      ```
-   - **Beta / Pre-release (marked Pre-release, does not replace Latest):**
+   - **Beta / Pre-release (marked Pre-release; updates rolling `beta` feed without replacing Latest):**
      ```bash
-     git tag v1.1.0-beta.1 && git push origin v1.1.0-beta.1
+     git tag v1.2.0-beta.1 && git push origin v1.2.0-beta.1
      ```
 
-### Manual Releases (`workflow_dispatch`)
+#### Manual Releases (`workflow_dispatch`)
 Run the **Release** workflow manually from the GitHub Actions tab and choose:
-- `dry-run` — builds all platforms and uploads Actions artifacts without publishing a Release.
-- `beta` — publishes a GitHub Pre-release (auto-appends `-beta.<run_number>` if no suffix is given).
+- `dry-run` — builds all platforms and exercises signed manifest generation without publishing a Release.
+- `beta` — publishes a GitHub Pre-release (auto-appends `-beta.<run_number>` if no suffix is given) and updates the rolling `beta` feed.
 - `stable` — publishes a Latest GitHub Release.
 
 ---
