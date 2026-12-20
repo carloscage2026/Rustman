@@ -14,9 +14,10 @@
  * - No CSS `transition-*` / `animate-*`.
  */
 
-import { colorScheme, Overlay, setColorScheme, signal, Text, View } from "nsh";
+import { colorScheme, Image, Overlay, platform, setColorScheme, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { Button } from "nsh/base";
+import appIcon from "../../assets/icon.png";
 import { useWorkspace } from "../types/contracts";
 import type { EnvVariable } from "../types/models";
 import { AppButton, DropdownMenu } from "./ui";
@@ -24,6 +25,14 @@ import { AppButton, DropdownMenu } from "./ui";
 const NO_ENV_VALUE = "__none__";
 const MAX_PREVIEW_SLOTS = 10;
 const PREVIEW_SLOT_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+
+function supportsNativeImageView(): boolean {
+  if (platform.os !== "macos") return true;
+  const major = Number.parseInt(platform.version.split(".")[0] ?? "", 10);
+  // NSH 0.8.1's macOS <Image> calls NSView.displayLinkWithTarget:selector: (macOS 14+ API).
+  // Allow macOS 14+ and headless test hosts (version "0.0" / empty), while keeping macOS 13.x crash-free.
+  return Number.isNaN(major) || major === 0 || major >= 14;
+}
 
 function sanitizeSlug(raw: string): string {
   const cleaned = raw
@@ -81,9 +90,21 @@ export function TopBar() {
       {/* Left: Brand & Import/Export actions */}
       <View class="flex-row items-center gap-2.5">
         <View class="flex-row items-center gap-2">
-          <View class="w-6 h-6 rounded-(--radius) bg-primary items-center justify-center">
-            <Text class="text-xs font-bold text-primary-foreground">R</Text>
-          </View>
+          {supportsNativeImageView() ? (
+            <Image
+              testID="topbar-app-icon"
+              src={appIcon}
+              fadeDuration={0}
+              class="w-6 h-6 rounded-(--radius)"
+            />
+          ) : (
+            <View
+              testID="topbar-app-icon"
+              class="w-6 h-6 rounded-(--radius) bg-[#12151c] border border-primary/50 items-center justify-center"
+            >
+              <Text class="text-xs font-bold text-primary">R</Text>
+            </View>
+          )}
           <Text class="text-sm font-bold text-foreground">Rustman</Text>
           <View class="rounded bg-primary/15 border border-primary/30 px-1.5 py-0.5">
             <Text class="text-[10px] font-mono font-semibold text-primary">

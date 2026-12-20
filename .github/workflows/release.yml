@@ -1,0 +1,406 @@
+name: Release
+
+# Release pipeline supporting both Stable and Beta (Pre-release) channels:
+#
+# 1. Tag push (`v*`):
+#    - `v1.0.0`        -> Stable GitHub Release (marked Latest)
+#    - `v1.0.0-beta.1` -> Beta GitHub Pre-release (alpha / beta / rc / any `-` suffix)
+#    The tag version (without leading `v`) must match `version` in `nsh.json`.
+#
+# 2. Manual trigger (`workflow_dispatch`):
+#    - channel: `dry-run` (build artifacts only, no GitHub Release), `beta`, or `stable`
+#    - version: optional override (defaults to `nsh.json` version; `beta` auto-appends
+#               `-beta.<run_number>` if no pre-release suffix is provided)
+#
+# Optional macOS signing secrets (falls back to ad-hoc signing when unset):
+#    - MACOS_CERTIFICATE (base64-encoded .p12)
+#    - MACOS_CERTIFICATE_PASSWORD
+#    - MACOS_SIGNING_IDENTITY
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel (dry-run builds artifacts without publishing)"
+        required: true
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - beta
+          - stable
+      version:
+        description: "Optional version override (e.g. 1.0.0 or 1.0.0-beta.1; leave empty to use nsh.json)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.channel || 'tag' }}
+  cancel-in-progress: false
+
+env:
+  NSH_VERSION: "0.8.1"
+
+jobs:
+  prepare:
+    name: Prepare Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
+      tag: ${{ steps.meta.outputs.tag }}
+      channel: ${{ steps.meta.outputs.channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      publish: ${{ steps.meta.outputs.publish }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and release channel
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+
+          manifest_version="$(jq -r '.version' nsh.json)"
+          manifest_build="$(jq -r '.build // 1' nsh.json)"
+          semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            is_tag="true"
+            tag="$REF_NAME"
+            version="${tag#v}"
+
+            if [[ ! "$version" =~ $semver_re ]]; then
+              echo "::error::Invalid SemVer tag '$tag'. Expected format: vX.Y.Z or vX.Y.Z-beta.N"
+              exit 1
+            fi
+
+            if [ "$version" != "$manifest_version" ]; then
+              echo "::error::Tag '$tag' ($version) does not match version '$manifest_version' in nsh.json."
+              exit 1
+            fi
+
+            if [[ "$version" == *-* ]]; then
+              channel="beta"
+              prerelease="true"
+            else
+              channel="stable"
+              prerelease="false"
+            fi
+            publish="true"
+            build="$manifest_build"
+          else
+            is_tag="false"
+            channel="${INPUT_CHANNEL:-dry-run}"
+            raw_version="${INPUT_VERSION:-$manifest_version}"
+            version="${raw_version#v}"
+
+            if [ "$channel" = "beta" ] && [[ "$version" != *-* ]]; then
+              version="${version}-beta.${RUN_NUMBER}"
+            fi
+
+            if [[ ! "$version" =~ $semver_re ]]; then
+              echo "::error::Invalid SemVer version '$version'. Expected format: X.Y.Z or X.Y.Z-beta.N"
+              exit 1
+            fi
+
+            if [ "$channel" = "stable" ] && [[ "$version" == *-* ]]; then
+              echo "::error::Stable channel cannot use pre-release version '$version'. Choose 'beta' or remove the suffix."
+              exit 1
+            fi
+
+            tag="v${version}"
+            build="$RUN_NUMBER"
+
+            if [ "$channel" = "dry-run" ]; then
+              publish="false"
+              prerelease="$( [[ "$version" == *-* ]] && echo true || echo false )"
+            elif [ "$channel" = "beta" ]; then
+              publish="true"
+              prerelease="true"
+            else
+              publish="true"
+              prerelease="false"
+            fi
+          fi
+
+          {
+            echo "version=${version}"
+            echo "build=${build}"
+            echo "tag=${tag}"
+            echo "channel=${channel}"
+            echo "prerelease=${prerelease}"
+            echo "publish=${publish}"
+            echo "is_tag=${is_tag}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release metadata:"
+          echo "  version:    ${version}"
+          echo "  build:      ${build}"
+          echo "  tag:        ${tag}"
+          echo "  channel:    ${channel}"
+          echo "  prerelease: ${prerelease}"
+          echo "  publish:    ${publish}"
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: prepare
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+          - arch: x86_64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup NSH ${{ env.NSH_VERSION }}
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
+
+      - name: Run type-check and tests
+        if: matrix.arch == 'arm64'
+        run: |
+          nsh check
+          nsh test
+
+      - name: Configure optional macOS signing certificate
+        id: signing
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${MACOS_CERTIFICATE:-}" ] && [ -n "${MACOS_CERTIFICATE_PASSWORD:-}" ] && [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
+            keychain="${RUNNER_TEMP}/rustman-signing.keychain-db"
+            cert_path="${RUNNER_TEMP}/certificate.p12"
+            keychain_pw="$(openssl rand -hex 24)"
+
+            echo "$MACOS_CERTIFICATE" | base64 --decode > "$cert_path"
+            security create-keychain -p "$keychain_pw" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$keychain_pw" "$keychain"
+            security import "$cert_path" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+            security set-key-partition-list -S apple-tool:,apple: -k "$keychain_pw" "$keychain" >/dev/null
+            security list-keychains -d user -s "$keychain" login.keychain
+
+            {
+              echo "SIGNING_KEYCHAIN=${keychain}"
+              echo "SIGNING_IDENTITY=${MACOS_SIGNING_IDENTITY}"
+            } >> "$GITHUB_ENV"
+            echo "Using configured Developer ID / certificate signing identity."
+          else
+            echo "No macOS signing certificate secrets configured; using ad-hoc signing."
+          fi
+
+      - name: Package macOS .app (${{ matrix.arch }})
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD: ${{ needs.prepare.outputs.build }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          out_dir="dist/macos-${ARCH}-raw"
+          pkg_args=(
+            package
+            --target macos
+            --arch "$ARCH"
+            --icon assets/icon.png
+            --app-version "$VERSION"
+            --build "$BUILD"
+            --out "$out_dir"
+          )
+          if [ -n "${SIGNING_IDENTITY:-}" ]; then
+            pkg_args+=(--sign "$SIGNING_IDENTITY")
+          fi
+          nsh "${pkg_args[@]}"
+
+          app_path="${out_dir}/Rustman.app"
+          test -d "$app_path"
+          test -f "${app_path}/Contents/Resources/AppIcon.icns"
+          codesign --verify --strict --deep --verbose=2 "$app_path"
+
+      - name: Create .zip and .dmg installers
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          app_path="dist/macos-${ARCH}-raw/Rustman.app"
+          stage_dir="dist/release-assets"
+          dmg_root="${RUNNER_TEMP}/dmg-${ARCH}"
+          mkdir -p "$stage_dir" "$dmg_root"
+
+          zip_name="Rustman-${VERSION}-macos-${ARCH}.zip"
+          dmg_name="Rustman-${VERSION}-macos-${ARCH}.dmg"
+
+          # Preserve macOS bundle symlinks, extended attributes, and code signature
+          ditto -c -k --sequesterRsrc --keepParent "$app_path" "${stage_dir}/${zip_name}"
+
+          # Build drag-to-Applications DMG
+          cp -R "$app_path" "${dmg_root}/Rustman.app"
+          ln -s /Applications "${dmg_root}/Applications"
+          hdiutil create \
+            -volname "Rustman ${VERSION}" \
+            -srcfolder "$dmg_root" \
+            -ov \
+            -format UDZO \
+            "${stage_dir}/${dmg_name}"
+
+          ls -lh "$stage_dir"
+
+      - name: Cleanup temporary signing keychain
+        if: always() && env.SIGNING_KEYCHAIN != ''
+        run: security delete-keychain "$SIGNING_KEYCHAIN" || true
+
+      - name: Upload macOS ${{ matrix.arch }} release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: dist/release-assets/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x86_64)
+    needs: prepare
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup NSH ${{ env.NSH_VERSION }}
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
+
+      - name: Package Windows bundle
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD: ${{ needs.prepare.outputs.build }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rawOut = "dist/windows-raw"
+          $stageDir = "dist/release-assets"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          nsh package `
+            --target windows `
+            --icon assets/icon.png `
+            --app-version $env:VERSION `
+            --build $env:BUILD `
+            --out $rawOut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $destZip = Join-Path $stageDir "Rustman-$($env:VERSION)-windows-x86_64.zip"
+          $existingZip = Get-ChildItem -Path $rawOut -Filter "*.zip" | Select-Object -First 1
+          if ($existingZip) {
+            Copy-Item -Path $existingZip.FullName -Destination $destZip -Force
+          } else {
+            $appDir = Get-ChildItem -Path $rawOut -Directory | Select-Object -First 1
+            if (-not $appDir) {
+              throw "Could not locate packaged Windows output in $rawOut"
+            }
+            Compress-Archive -Path $appDir.FullName -DestinationPath $destZip -Force
+          }
+
+          Get-ChildItem -Path $stageDir | Format-Table Name, Length
+
+      - name: Upload Windows x86_64 release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist/release-assets/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish Release (${{ needs.prepare.outputs.channel }})
+    needs: [prepare, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all platform assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-dist
+        run: |
+          set -euo pipefail
+          sha256sum Rustman-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload combined dry-run bundle
+        if: needs.prepare.outputs.publish != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rustman-${{ needs.prepare.outputs.version }}-dry-run
+          path: release-dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: needs.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          IS_TAG: ${{ needs.prepare.outputs.is_tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if [ "$PRERELEASE" = "true" ]; then
+            title="Rustman v${VERSION} (Beta)"
+            channel_flags=(--prerelease --latest=false)
+          else
+            title="Rustman v${VERSION}"
+            channel_flags=(--prerelease=false --latest)
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; updating assets and metadata."
+            gh release upload "$TAG" release-dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$title" "${channel_flags[@]}"
+          else
+            create_flags=(
+              --repo "$GITHUB_REPOSITORY"
+              --title "$title"
+              --generate-notes
+              "${channel_flags[@]}"
+            )
+            if [ "$IS_TAG" = "true" ]; then
+              create_flags+=(--verify-tag)
+            else
+              create_flags+=(--target "$COMMIT_SHA")
+            fi
+            gh release create "$TAG" release-dist/* "${create_flags[@]}"
+          fi

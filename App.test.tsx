@@ -16,6 +16,7 @@ test("mounts Rustman workspace shell, exercises dropdown/modal/tabs, and sends a
 
   expect(app.shows("id:rustman-root")).toBe(true);
   expect(app.shows("id:top-bar")).toBe(true);
+  expect(app.shows("id:topbar-app-icon")).toBe(true);
   expect(app.shows("id:sidebar")).toBe(true);
   expect(app.shows("id:tab-bar")).toBe(true);
   expect(app.shows("id:request-builder")).toBe(true);

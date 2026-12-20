@@ -3,6 +3,7 @@
   "id": "com.rustman.app",
   "version": "1.0.0",
   "build": 1,
+  "icon": "assets/icon.png",
   "dataDir": "${homeDir}/.rustman",
   "appearance": "dark",
   "window": {

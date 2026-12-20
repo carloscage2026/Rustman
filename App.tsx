@@ -15,11 +15,17 @@ import { Sidebar } from "./src/components/Sidebar";
 import { TabBar } from "./src/components/TabBar";
 import { TopBar } from "./src/components/TopBar";
 import { AppButton, ToastBanner } from "./src/components/ui";
+import { setupSystemTray } from "./src/desktop/tray";
 import { createWorkspaceStore } from "./src/state/workspace";
 import { WorkspaceContext } from "./src/types/contracts";
 
 function WorkspaceShell() {
   const ws = createWorkspaceStore();
+
+  // Register system tray icon (shares assets/icon.png with app icon & TopBar)
+  setupSystemTray({
+    onNewTab: () => ws.newTab(),
+  });
 
   // Global keyboard shortcuts (automatically cleaned up on unmount)
   keymap.bind(

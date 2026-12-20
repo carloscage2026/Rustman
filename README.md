@@ -46,11 +46,18 @@ Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS eng
 
 ```text
 Rustman/
-├── App.tsx                                # Root workspace shell, split panes & keymap bindings
+├── .github/workflows/
+│   ├── ci.yml                             # Push/PR check, test & release-bundle verification
+│   └── release.yml                        # Stable & Beta release pipeline (macOS arm64/x86_64 + Windows x86_64)
+├── assets/
+│   └── icon.png                           # Shared 1024×1024 app icon (bundle, system tray & TopBar)
+├── App.tsx                                # Root workspace shell, tray registration, split panes & keymap bindings
 ├── App.test.tsx                           # End-to-end workspace smoke test (headless & macOS)
-├── nsh.json                               # NSH app manifest, dark/light theme & capabilities
+├── nsh.json                               # NSH app manifest, icon, dark/light theme & capabilities
 ├── tsconfig.json                          # Extends generated .nsh/tsconfig.json
 └── src/
+    ├── desktop/
+    │   └── tray.ts                        # Native system tray integration sharing assets/icon.png
     ├── types/
     │   ├── models.ts                      # Domain models & immutable clone/factory helpers
     │   └── contracts.ts                   # StoreAdapter, WorkspaceStore & WorkspaceContext
@@ -107,6 +114,30 @@ nsh test App.test.tsx --target macos
 # Package standalone macOS .app bundle (.nsh/out/Rustman.app)
 nsh package --target macos
 ```
+
+---
+
+## Releases (Stable & Beta)
+
+GitHub Actions (`.github/workflows/release.yml`) builds **macOS (`arm64` + `x86_64` `.dmg` & `.zip`)** and **Windows (`x86_64` `.zip`)** packages along with `SHA256SUMS.txt`.
+
+### Tag-based Releases
+1. Update `"version"` in `nsh.json` and commit to `main`.
+2. Push a SemVer tag:
+   - **Stable release (marked Latest):**
+     ```bash
+     git tag v1.0.0 && git push origin v1.0.0
+     ```
+   - **Beta / Pre-release (marked Pre-release, does not replace Latest):**
+     ```bash
+     git tag v1.1.0-beta.1 && git push origin v1.1.0-beta.1
+     ```
+
+### Manual Releases (`workflow_dispatch`)
+Run the **Release** workflow manually from the GitHub Actions tab and choose:
+- `dry-run` — builds all platforms and uploads Actions artifacts without publishing a Release.
+- `beta` — publishes a GitHub Pre-release (auto-appends `-beta.<run_number>` if no suffix is given).
+- `stable` — publishes a Latest GitHub Release.
 
 ---
 
