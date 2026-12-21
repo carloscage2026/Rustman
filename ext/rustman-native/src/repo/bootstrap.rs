@@ -8,8 +8,9 @@ use crate::repo::history::{insert_history_in_conn, load_history, prune_history_i
 use crate::repo::session::{load_session_tabs, save_session_in_conn};
 use crate::repo::settings::{
     KEY_ACTIVE_ENV_ID, KEY_ACTIVE_TAB_ID, KEY_HISTORY_LIMIT, KEY_RESPONSE_WORD_WRAP,
-    KEY_SIDEBAR_SECTION, KEY_WORKSPACE_INITIALIZED, get_bool_setting, get_i64_setting,
-    get_string_setting, mark_workspace_initialized, set_setting,
+    KEY_SIDEBAR_EXPANDED_IDS, KEY_SIDEBAR_SECTION, KEY_WORKSPACE_INITIALIZED, get_bool_setting,
+    get_i64_setting, get_string_setting, get_string_vec_setting, mark_workspace_initialized,
+    set_setting,
 };
 use crate::repo::variables::{
     load_all_variables, replace_variables_in_conn, upsert_environment_in_conn,
@@ -78,6 +79,7 @@ pub fn load_workspace(conn: &Connection) -> DbResult<WorkspaceStateDto> {
     let active_tab_id = get_string_setting(conn, KEY_ACTIVE_TAB_ID)?;
     let sidebar_section = get_string_setting(conn, KEY_SIDEBAR_SECTION)?
         .unwrap_or_else(|| "collections".to_string());
+    let sidebar_expanded_ids = get_string_vec_setting(conn, KEY_SIDEBAR_EXPANDED_IDS)?;
     let response_word_wrap = get_bool_setting(conn, KEY_RESPONSE_WORD_WRAP, true)?;
     let initialized_flag = get_bool_setting(conn, KEY_WORKSPACE_INITIALIZED, false)?;
 
@@ -254,6 +256,7 @@ pub fn load_workspace(conn: &Connection) -> DbResult<WorkspaceStateDto> {
         tabs,
         active_tab_id,
         sidebar_section,
+        sidebar_expanded_ids,
         response_word_wrap,
         history_limit,
     })
@@ -296,6 +299,9 @@ fn write_workspace_in_conn(
 
     let sidebar_json = serde_json::to_string(&state.sidebar_section)?;
     set_setting(conn, KEY_SIDEBAR_SECTION, &sidebar_json)?;
+
+    let sidebar_expanded_json = serde_json::to_string(&state.sidebar_expanded_ids)?;
+    set_setting(conn, KEY_SIDEBAR_EXPANDED_IDS, &sidebar_expanded_json)?;
 
     let wrap_json = serde_json::to_string(&state.response_word_wrap)?;
     set_setting(conn, KEY_RESPONSE_WORD_WRAP, &wrap_json)?;

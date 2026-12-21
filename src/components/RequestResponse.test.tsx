@@ -503,3 +503,108 @@ test("RequestBuilder Cookies tab & ResponseViewer Use in Request: add, parse raw
   expect(app.shows("id:req-tab-cookies-badge")).toBe(false);
   expect(app.shows("id:cookies-preview-bar")).toBe(false);
 });
+
+test("ResponseViewer: JSON and XML folding, Fold All / Unfold All, search navigation, case sensitivity, and auto-unfold", async () => {
+  const app = await open(APP_ENTRY, {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      "GET https://api.rustman.test/v1/nested.json": {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: {
+          service: "payments",
+          details: {
+            owner: "Ada Lovelace",
+            region: "us-west-2",
+            tags: ["Alpha", "alpha", "beta"],
+          },
+          ok: true,
+        },
+      },
+      "GET https://api.rustman.test/v1/catalog.xml": {
+        status: 200,
+        headers: { "content-type": "application/xml" },
+        body: '<catalog version="2"><items><item id="101"><name>Widget</name></item><item id="102"><name>Gadget</name></item></items></catalog>',
+      },
+    },
+  });
+
+  // 1. JSON response: folding + search + auto-unfold
+  await app.press("id:tabbar-new-btn");
+  await app.type(
+    "id:request-url-input",
+    "https://api.rustman.test/v1/nested.json",
+  );
+  await app.press("id:request-send-btn");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.includes("Ada Lovelace")),
+  );
+
+  expect(app.shows("id:res-fold-all-btn")).toBe(true);
+  expect(app.shows("id:res-search-toggle-btn")).toBe(true);
+  expect(app.shows("id:res-search-bar")).toBe(false);
+
+  // Fold the "details" object (line 2: `  "details": {`)
+  await app.press("id:res-fold-toggle-2");
+  expect(app.texts().some((t) => t.includes("Ada Lovelace"))).toBe(false);
+  expect(app.texts().some((t) => t.includes("3 keys"))).toBe(true);
+
+  // Copy Body still copies the full pretty JSON even while folded
+  await app.press("id:res-copy-body-btn");
+  expect(app.clipboard()).toContain('"owner": "Ada Lovelace"');
+
+  // Fold All collapses root; Unfold All restores everything
+  await app.press("id:res-fold-all-btn");
+  expect(app.texts().some((t) => t.includes("payments"))).toBe(false);
+  await app.press("id:res-unfold-all-btn");
+  expect(app.texts().some((t) => t.includes("Ada Lovelace"))).toBe(true);
+
+  // Fold All, then open Search and search for a nested value -> auto-unfolds ancestors!
+  await app.press("id:res-fold-all-btn");
+  expect(app.texts().some((t) => t.includes("Ada Lovelace"))).toBe(false);
+
+  await app.press("id:res-search-toggle-btn");
+  expect(app.shows("id:res-search-bar")).toBe(true);
+  await app.type("id:res-search-input", "alpha");
+  // Case-insensitive finds both "Alpha" and "alpha" and auto-unfolds ancestors
+  expect(app.texts()).toContain("1 / 2");
+  expect(app.texts().some((t) => t.includes("Ada Lovelace"))).toBe(true);
+
+  // Next / Prev match navigation cycles through matches
+  await app.press("id:res-search-next-btn");
+  expect(app.texts()).toContain("2 / 2");
+  await app.press("id:res-search-next-btn");
+  expect(app.texts()).toContain("1 / 2");
+  await app.press("id:res-search-prev-btn");
+  expect(app.texts()).toContain("2 / 2");
+
+  // Case-sensitive toggle narrows to exact lowercase "alpha" (1 match)
+  await app.press("id:res-search-case-btn");
+  expect(app.texts()).toContain("1 / 1");
+
+  // Close search bar clears query and hides bar
+  await app.press("id:res-search-close-btn");
+  expect(app.shows("id:res-search-bar")).toBe(false);
+
+  // 2. XML response: folding + search + auto-unfold
+  await app.press("id:tabbar-new-btn");
+  await app.type(
+    "id:request-url-input",
+    "https://api.rustman.test/v1/catalog.xml",
+  );
+  await app.press("id:request-send-btn");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Gadget")));
+
+  expect(app.shows("id:res-fold-all-btn")).toBe(true);
+  await app.press("id:res-fold-all-btn");
+  expect(app.texts().some((t) => t.includes("Gadget"))).toBe(false);
+  expect(app.texts().some((t) => t.includes("</catalog>"))).toBe(true);
+
+  // Search inside folded XML auto-unfolds to reveal "Gadget"
+  await app.press("id:res-search-toggle-btn");
+  await app.type("id:res-search-input", "Gadget");
+  expect(app.texts()).toContain("1 / 1");
+  expect(app.texts().some((t) => t.includes("Gadget"))).toBe(true);
+});

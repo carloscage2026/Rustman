@@ -161,6 +161,8 @@ pub struct WorkspaceStateDto {
     pub active_tab_id: Option<String>,
     #[serde(default = "default_sidebar_section")]
     pub sidebar_section: String,
+    #[serde(default)]
+    pub sidebar_expanded_ids: Vec<String>,
     #[serde(default = "default_true")]
     pub response_word_wrap: bool,
     #[serde(default = "default_history_limit")]

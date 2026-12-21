@@ -27,8 +27,33 @@ export {
   parseSetCookieHeaders,
   serializeCookiesToHeader,
   tokenizeJson,
+  tokenizeXml,
   upsertCookieRows,
 } from "./format";
+export type { XmlToken, XmlTokenKind } from "./format";
+export {
+  DEFAULT_MAX_SEARCH_MATCHES,
+  applySearchHighlights,
+  buildJsonDocument,
+  buildStructuredDocument,
+  buildXmlDocument,
+  collectAncestorFoldIds,
+  computeVisibleLines,
+  searchStructuredDocument,
+  tokenizeLineWithHighlights,
+} from "./structuredBody";
+export type {
+  BodySearchMatch,
+  BodySearchResult,
+  MatchHighlightState,
+  StructuredDocument,
+  StructuredLanguage,
+  StructuredLine,
+  SyntaxSpan,
+  SyntaxSpanKind,
+  VisibleStructuredRow,
+  XmlLineKind,
+} from "./structuredBody";
 export { generateCurlCommand, parseCurlCommand } from "./curl";
 export { encodeBase64Utf8, executeHttpRequest } from "./http";
 export type {

@@ -7,6 +7,7 @@ pub const KEY_WORKSPACE_INITIALIZED: &str = "workspace.initialized";
 pub const KEY_ACTIVE_ENV_ID: &str = "workspace.activeEnvId";
 pub const KEY_ACTIVE_TAB_ID: &str = "workspace.activeTabId";
 pub const KEY_SIDEBAR_SECTION: &str = "workspace.sidebarSection";
+pub const KEY_SIDEBAR_EXPANDED_IDS: &str = "workspace.sidebarExpandedIds";
 pub const KEY_RESPONSE_WORD_WRAP: &str = "workspace.responseWordWrap";
 pub const KEY_HISTORY_LIMIT: &str = "workspace.historyLimit";
 
@@ -60,5 +61,12 @@ pub fn get_string_setting(conn: &Connection, key: &str) -> DbResult<Option<Strin
     match get_setting(conn, key)? {
         Some(raw) => Ok(serde_json::from_str::<Option<String>>(&raw).unwrap_or(None)),
         None => Ok(None),
+    }
+}
+
+pub fn get_string_vec_setting(conn: &Connection, key: &str) -> DbResult<Vec<String>> {
+    match get_setting(conn, key)? {
+        Some(raw) => Ok(serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default()),
+        None => Ok(Vec::new()),
     }
 }

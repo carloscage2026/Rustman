@@ -119,6 +119,7 @@ export interface WorkspaceStore {
   activeTabId(): string;
   activeTab(): RequestTab;
   sidebarSection(): SidebarSection;
+  sidebarExpandedIds(): string[];
   sidebarSearch(): string;
   responseWordWrap(): boolean;
   importModalOpen(): boolean;
@@ -224,6 +225,8 @@ export interface WorkspaceStore {
 
   // Sidebar / Modal / Toast actions
   setSidebarSection(section: SidebarSection): void;
+  toggleSidebarNodeExpanded(nodeId: string): void;
+  setSidebarNodeExpanded(nodeId: string, expanded: boolean): void;
   setSidebarSearch(query: string): void;
   openImportModal(mode?: ImportModalMode): void;
   closeImportModal(): void;

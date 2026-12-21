@@ -162,13 +162,13 @@ function flattenFolder(
   depth: number,
   q: string,
   parentMatched: boolean,
-  collapsed: Record<string, boolean>,
+  expandedIds: ReadonlySet<string>,
   out: CollectionTreeRow[],
 ): void {
   const selfMatches = !q || parentMatched || folder.name.toLowerCase().includes(q);
   if (!selfMatches && !folderMatchesQuery(folder, q)) return;
 
-  const isExpanded = q.length > 0 ? true : !collapsed[folder.id];
+  const isExpanded = q.length > 0 ? true : expandedIds.has(folder.id);
   out.push({
     kind: "folder",
     key: `fld:${folder.id}`,
@@ -188,7 +188,7 @@ function flattenFolder(
       depth + 1,
       q,
       selfMatches,
-      collapsed,
+      expandedIds,
       out,
     );
   }
@@ -214,11 +214,13 @@ function flattenFolder(
 export function Sidebar() {
   const ws = useWorkspace();
 
-  const collapsedIds = signal<Record<string, boolean>>({});
   const actionMenu = signal<ActionMenuTarget | null>(null);
   const selectedEnvId = signal<string | null>(null);
 
   const normalizedQuery = computed(() => ws.sidebarSearch().trim().toLowerCase());
+  const expandedIdSet = computed<ReadonlySet<string>>(
+    () => new Set(ws.sidebarExpandedIds()),
+  );
 
   // -------------------------------------------------------------------------
   // Collections Tree State & Actions
@@ -226,14 +228,14 @@ export function Sidebar() {
 
   const visibleTreeRows = computed<CollectionTreeRow[]>(() => {
     const q = normalizedQuery();
-    const collapsed = collapsedIds();
+    const expandedIds = expandedIdSet();
     const rows: CollectionTreeRow[] = [];
 
     for (const col of ws.collections()) {
       const selfMatches = !q || col.name.toLowerCase().includes(q);
       if (!selfMatches && !collectionMatchesQuery(col, q)) continue;
 
-      const isExpanded = q.length > 0 ? true : !collapsed[col.id];
+      const isExpanded = q.length > 0 ? true : expandedIds.has(col.id);
       rows.push({
         kind: "collection",
         key: `col:${col.id}`,
@@ -252,7 +254,7 @@ export function Sidebar() {
           1,
           q,
           selfMatches,
-          collapsed,
+          expandedIds,
           rows,
         );
       }
@@ -274,14 +276,12 @@ export function Sidebar() {
     return rows;
   });
 
-  function toggleCollapsed(id: string) {
-    collapsedIds.update((prev) => ({ ...prev, [id]: !prev[id] }));
+  function toggleExpanded(id: string) {
+    ws.toggleSidebarNodeExpanded(id);
   }
 
   function ensureExpanded(id: string) {
-    if (collapsedIds()[id]) {
-      collapsedIds.update((prev) => ({ ...prev, [id]: false }));
-    }
+    ws.setSidebarNodeExpanded(id, true);
   }
 
   function promptNewCollection() {
@@ -779,7 +779,7 @@ export function Sidebar() {
                     accessibilityLabel={`Toggle collection ${colRow()?.collection.name ?? ""}`}
                     onPress={() => {
                       const r = colRow();
-                      if (r) toggleCollapsed(r.collection.id);
+                      if (r) toggleExpanded(r.collection.id);
                     }}
                     class="flex-row items-center gap-1.5 flex-1 py-0.5"
                   >
@@ -868,7 +868,7 @@ export function Sidebar() {
                     accessibilityLabel={`Toggle folder ${fldRow()?.folder.name ?? ""}`}
                     onPress={() => {
                       const r = fldRow();
-                      if (r) toggleCollapsed(r.folder.id);
+                      if (r) toggleExpanded(r.folder.id);
                     }}
                     class="flex-row items-center gap-1.5 flex-1 py-0.5"
                   >

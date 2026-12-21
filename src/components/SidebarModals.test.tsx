@@ -94,22 +94,41 @@ test("TopBar: env selector, quick env variables preview popover, Export cURL mod
   expect(app.texts()).toContain(expectedAfter);
 });
 
-test("Sidebar Collections: nested folder expand/collapse, search filter, create/rename/export/delete via Prompt & Export modals", async () => {
+test("Sidebar Collections: default collapsed, nested folder expand/collapse, search filter, create/rename/export/delete via Prompt & Export modals", async () => {
   const app = await openRustman();
 
   expect(app.shows("id:sidebar-panel-collections")).toBe(true);
   expect(app.texts()).toContain("Starter APIs");
-  expect(app.texts()).toContain("HTTPBin Echo & Auth");
-  expect(app.texts()).toContain("Mutations");
-  expect(app.texts()).toContain("Patch Post Title");
 
-  // Collapse nested folder hides its child request, re-expand brings it back
+  // Collections and nested folders start collapsed by default
+  expect(app.texts()).not.toContain("HTTPBin Echo & Auth");
+  expect(app.texts()).not.toContain("Mutations");
+  expect(app.texts()).not.toContain("Patch Post Title");
+  expect(app.shows("label:Open request Get Sample Post")).toBe(false);
+
+  // Expanding a collection reveals its direct requests and folders (folders still collapsed by default)
+  await app.press("label:Toggle collection Starter APIs");
+  expect(app.shows("label:Open request Get Sample Post")).toBe(true);
+  expect(app.texts()).toContain("HTTPBin Echo & Auth");
+  expect(app.texts()).not.toContain("Mutations");
+  expect(app.texts()).not.toContain("Patch Post Title");
+
+  // Expanding parent folder reveals nested subfolder (still collapsed by default)
+  await app.press("label:Toggle folder HTTPBin Echo & Auth");
+  expect(app.texts()).toContain("Mutations");
+  expect(app.texts()).not.toContain("Patch Post Title");
+
+  // Expanding nested folder reveals its child request; collapsing hides it again
+  await app.press("label:Toggle folder Mutations");
+  expect(app.texts()).toContain("Patch Post Title");
   await app.press("label:Toggle folder Mutations");
   expect(app.texts()).not.toContain("Patch Post Title");
-  await app.press("label:Toggle folder Mutations");
-  expect(app.texts()).toContain("Patch Post Title");
 
-  // Live search filter narrows tree & clear button restores it
+  // Collapse HTTPBin Echo & Auth before testing search auto-expand & restore
+  await app.press("label:Toggle folder HTTPBin Echo & Auth");
+  expect(app.texts()).not.toContain("Bearer Auth Check");
+
+  // Live search filter temporarily expands matching collapsed folders & clear button restores remembered state
   await app.type("id:sidebar-search-input", "Bearer Auth");
   expect(app.texts()).toContain("Bearer Auth Check");
   expect(app.shows("label:Open request Get Sample Post")).toBe(false);
@@ -117,6 +136,7 @@ test("Sidebar Collections: nested folder expand/collapse, search filter, create/
   await app.press("id:sidebar-search-clear");
   expect(app.shows("label:Open request Get Sample Post")).toBe(true);
   expect(app.texts()).toContain("Create Post (JSON)");
+  expect(app.texts()).not.toContain("Bearer Auth Check");
 
   // Create new collection via Prompt modal (including empty-name validation)
   await app.press("id:sidebar-new-collection-btn");

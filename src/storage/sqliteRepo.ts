@@ -202,6 +202,15 @@ function sanitizeWorkspaceStateForPersist(
     tabs: state.tabs.map(sanitizeSessionTabForPersist),
     activeTabId: state.activeTabId,
     sidebarSection: state.sidebarSection,
+    sidebarExpandedIds: Array.isArray(state.sidebarExpandedIds)
+      ? Array.from(
+          new Set(
+            state.sidebarExpandedIds.filter(
+              (id): id is string => typeof id === "string" && id.length > 0,
+            ),
+          ),
+        )
+      : [],
     responseWordWrap: state.responseWordWrap,
     historyLimit: state.historyLimit,
   };
@@ -665,6 +674,7 @@ function deleteRequestInFolderTree(
 
 interface LegacySettingsBlob {
   sidebarSection?: SidebarSection;
+  sidebarExpandedIds?: string[];
   responseWordWrap?: boolean;
   historyLimit?: number;
 }
@@ -692,6 +702,7 @@ export function createLegacyAdapterWorkspaceRepository(
     tabs: [],
     activeTabId: null,
     sidebarSection: "collections",
+    sidebarExpandedIds: [],
     responseWordWrap: true,
     historyLimit: DEFAULT_HISTORY_LIMIT,
   };
@@ -716,6 +727,7 @@ export function createLegacyAdapterWorkspaceRepository(
   async function flushSettings(): Promise<void> {
     const blob: LegacySettingsBlob = {
       sidebarSection: state.sidebarSection,
+      sidebarExpandedIds: [...(state.sidebarExpandedIds ?? [])],
       responseWordWrap: state.responseWordWrap,
       historyLimit: state.historyLimit,
     };
@@ -800,6 +812,11 @@ export function createLegacyAdapterWorkspaceRepository(
         activeTabId:
           typeof session?.activeTabId === "string" ? session.activeTabId : null,
         sidebarSection: settings?.sidebarSection ?? "collections",
+        sidebarExpandedIds: Array.isArray(settings?.sidebarExpandedIds)
+          ? settings.sidebarExpandedIds.filter(
+              (id): id is string => typeof id === "string" && id.length > 0,
+            )
+          : [],
         responseWordWrap:
           typeof settings?.responseWordWrap === "boolean"
             ? settings.responseWordWrap
@@ -1042,6 +1059,19 @@ export function createLegacyAdapterWorkspaceRepository(
       }
       if (key === "workspace.sidebarSection") {
         state.sidebarSection = value as SidebarSection;
+        await flushSettings();
+        return;
+      }
+      if (key === "workspace.sidebarExpandedIds") {
+        state.sidebarExpandedIds = Array.isArray(value)
+          ? Array.from(
+              new Set(
+                value.filter(
+                  (id): id is string => typeof id === "string" && id.length > 0,
+                ),
+              ),
+            )
+          : [];
         await flushSettings();
         return;
       }

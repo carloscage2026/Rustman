@@ -296,4 +296,55 @@ describe("SQLite Native Persistent Storage", () => {
       // ignore
     }
   });
+
+  test("persists sidebarExpandedIds (default collapsed) across restarts and prunes deleted collections/folders", async () => {
+    const dbKey = `:memory:sidebar-expand-${createId("db")}`;
+    const repo1 = createSqliteWorkspaceRepository({ dbPath: dbKey });
+    const ws1 = createWorkspaceStore(repo1, { saveDebounceMs: 10 });
+    await waitFor(() => ws1.ready());
+    await ws1.flushPersistence();
+
+    // Default state: all collections & folders collapsed
+    expect(ws1.sidebarExpandedIds()).toEqual([]);
+
+    const col = ws1.createCollection("Expanded Col");
+    const fld1 = ws1.createFolder(col.id, null, "Auth")!;
+    const fld2 = ws1.createFolder(col.id, fld1.id, "OAuth")!;
+
+    ws1.toggleSidebarNodeExpanded(col.id);
+    ws1.toggleSidebarNodeExpanded(fld1.id);
+    ws1.setSidebarNodeExpanded(fld2.id, true);
+    expect(ws1.sidebarExpandedIds()).toEqual([col.id, fld1.id, fld2.id]);
+    await ws1.flushPersistence();
+
+    // Restart with a fresh store -> remembered expanded IDs restored
+    const repo2 = createSqliteWorkspaceRepository({ dbPath: dbKey });
+    const ws2 = createWorkspaceStore(repo2, { saveDebounceMs: 10 });
+    await waitFor(() => ws2.ready());
+    expect(ws2.sidebarExpandedIds()).toEqual([col.id, fld1.id, fld2.id]);
+
+    // Collapse fld2 and verify persisted across restart
+    ws2.toggleSidebarNodeExpanded(fld2.id);
+    expect(ws2.sidebarExpandedIds()).toEqual([col.id, fld1.id]);
+    await ws2.flushPersistence();
+
+    const repo3 = createSqliteWorkspaceRepository({ dbPath: dbKey });
+    const ws3 = createWorkspaceStore(repo3, { saveDebounceMs: 10 });
+    await waitFor(() => ws3.ready());
+    expect(ws3.sidebarExpandedIds()).toEqual([col.id, fld1.id]);
+
+    // Deleting expanded folder prunes its ID; deleting collection prunes its ID
+    ws3.deleteFolder(col.id, fld1.id);
+    expect(ws3.sidebarExpandedIds()).toEqual([col.id]);
+    ws3.deleteCollection(col.id);
+    expect(ws3.sidebarExpandedIds()).toEqual([]);
+    await ws3.flushPersistence();
+
+    const repo4 = createSqliteWorkspaceRepository({ dbPath: dbKey });
+    const ws4 = createWorkspaceStore(repo4, { saveDebounceMs: 10 });
+    await waitFor(() => ws4.ready());
+    expect(ws4.sidebarExpandedIds()).toEqual([]);
+
+    await repo1.close?.();
+  });
 });

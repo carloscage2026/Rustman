@@ -9,42 +9,65 @@
  * - Uses `<List>` (recycled cells) for Headers and Cookies tables.
  */
 
-import { Clipboard, computed, List, Scroll, Text, View } from "nsh";
+import { Clipboard, computed, keymap, List, Scroll, signal, Text, View } from "nsh";
+import type { InputRef, ListRef } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import {
+  buildStructuredDocument,
+  collectAncestorFoldIds,
+  computeVisibleLines,
   formatBodyPretty,
   formatByteSize,
   formatDuration,
   formatScriptSourceLabel,
   interpolateString,
-  tokenizeJson,
+  searchStructuredDocument,
   upsertCookieRows,
 } from "../engine";
+import type { BodySearchResult, StructuredDocument } from "../engine";
 import { useWorkspace } from "../types/contracts";
-import type { JsonToken, JsonTokenType, RequestErrorKind } from "../types/models";
+import type { RequestErrorKind } from "../types/models";
 import { createKeyValueRow } from "../types/models";
+import {
+  StructuredBodyList,
+  StructuredBodySearchBar,
+} from "./StructuredBodyViewer";
 import { AppButton, EmptyState, StatusBadge, Visible } from "./ui";
 
-const MAX_HIGHLIGHT_TOKENS = 2500;
+interface TabBodyViewState {
+  responseStamp: number;
+  foldedIds: string[];
+  searchOpen: boolean;
+  searchQuery: string;
+  caseSensitive: boolean;
+  activeMatchIndex: number;
+}
 
-function jsonTokenColorClass(type: JsonTokenType): string {
-  switch (type) {
-    case "key":
-      return "text-sky-600 dark:text-sky-400 font-medium";
-    case "string":
-      return "text-emerald-600 dark:text-emerald-400";
-    case "number":
-      return "text-amber-600 dark:text-amber-400";
-    case "boolean":
-      return "text-violet-600 dark:text-violet-400 font-medium";
-    case "null":
-      return "text-rose-600 dark:text-rose-400 italic";
-    case "punctuation":
-      return "text-muted-foreground";
-    case "whitespace":
-    default:
-      return "text-foreground";
-  }
+const EMPTY_DOC: StructuredDocument = {
+  language: "json",
+  lines: [],
+  foldableIds: [],
+  lineIndexByFoldId: {},
+  maxLineChars: 0,
+};
+
+const EMPTY_SEARCH: BodySearchResult = {
+  query: "",
+  caseSensitive: false,
+  matches: [],
+  matchesByLine: {},
+  truncated: false,
+};
+
+function defaultTabBodyViewState(responseStamp: number): TabBodyViewState {
+  return {
+    responseStamp,
+    foldedIds: [],
+    searchOpen: false,
+    searchQuery: "",
+    caseSensitive: false,
+    activeMatchIndex: 0,
+  };
 }
 
 function errorKindLabel(kind: RequestErrorKind | undefined): string {
@@ -106,33 +129,279 @@ export function ResponseViewer() {
     return formatBodyPretty(r.bodyText, r.contentType);
   });
 
-  const prettyTokensInfo = computed<{
-    tokens: JsonToken[];
-    highlightSkipped: boolean;
-  }>(() => {
+  const isStructuredPretty = computed(() => {
     const r = resp();
-    if (!r) return { tokens: [], highlightSkipped: false };
+    if (!r) return false;
     const pretty = prettyResult();
-    if (!pretty.text) {
-      return {
-        tokens: [{ type: "punctuation", text: "(Empty response body)" }],
-        highlightSkipped: false,
-      };
-    }
+    return (
+      pretty.text.trim().length > 0 &&
+      (pretty.language === "json" || pretty.language === "xml")
+    );
+  });
+
+  const structuredDoc = computed<StructuredDocument>(() => {
+    if (!isStructuredPretty()) return EMPTY_DOC;
+    const pretty = prettyResult();
     if (pretty.language === "json") {
-      const tokenized = tokenizeJson(pretty.text);
-      if (tokenized.length <= MAX_HIGHLIGHT_TOKENS) {
-        return { tokens: tokenized, highlightSkipped: false };
-      }
+      return buildStructuredDocument("json", pretty.text);
+    }
+    if (pretty.language === "xml") {
+      return buildStructuredDocument("xml", resp()?.bodyText ?? pretty.text);
+    }
+    return EMPTY_DOC;
+  });
+
+  const viewStateByTab = signal<Record<string, TabBodyViewState>>({});
+  let searchInputRef: InputRef | null = null;
+  let wrappedListRef: ListRef | null = null;
+  let nowrapListRef: ListRef | null = null;
+
+  const activeViewState = computed<TabBodyViewState>(() => {
+    const tabId = tab().id;
+    const stamp = resp()?.timestamp ?? 0;
+    const saved = viewStateByTab()[tabId];
+    if (!saved) return defaultTabBodyViewState(stamp);
+    if (saved.responseStamp !== stamp) {
       return {
-        tokens: [{ type: "whitespace", text: pretty.text }],
-        highlightSkipped: true,
+        ...saved,
+        responseStamp: stamp,
+        foldedIds: [],
+        activeMatchIndex: 0,
       };
     }
-    return {
-      tokens: [{ type: "whitespace", text: pretty.text }],
-      highlightSkipped: false,
-    };
+    return saved;
+  });
+
+  function updateActiveViewState(
+    updater: (prev: TabBodyViewState) => TabBodyViewState,
+  ): void {
+    const tabId = tab().id;
+    const current = activeViewState();
+    const next = updater(current);
+    viewStateByTab.update((map) => ({ ...map, [tabId]: next }));
+  }
+
+  const foldedIdSet = computed<ReadonlySet<string>>(
+    () => new Set(activeViewState().foldedIds),
+  );
+
+  const searchResult = computed<BodySearchResult>(() => {
+    const doc = structuredDoc();
+    const vs = activeViewState();
+    if (!isStructuredPretty() || !vs.searchQuery) return EMPTY_SEARCH;
+    return searchStructuredDocument(doc, vs.searchQuery, vs.caseSensitive);
+  });
+
+  const clampedActiveMatchIndex = computed<number>(() => {
+    const total = searchResult().matches.length;
+    if (total === 0) return 0;
+    const raw = activeViewState().activeMatchIndex;
+    return Math.max(0, Math.min(raw, total - 1));
+  });
+
+  const activeMatchLineIndex = computed<number>(() => {
+    const matches = searchResult().matches;
+    if (matches.length === 0) return -1;
+    return matches[clampedActiveMatchIndex()]?.lineIndex ?? -1;
+  });
+
+  const visibleStructuredRows = computed(() => {
+    if (!isStructuredPretty()) return [];
+    return computeVisibleLines(structuredDoc(), foldedIdSet(), searchResult());
+  });
+
+  const hasFoldableNodes = computed(
+    () => isStructuredPretty() && structuredDoc().foldableIds.length > 0,
+  );
+
+  const canShowStructuredTools = computed(
+    () => isStructuredPretty() && tab().activeResponseTab === "pretty",
+  );
+
+  function scrollToStructuredLine(lineIndex: number): void {
+    if (lineIndex < 0) return;
+    setTimeout(() => {
+      const rows = visibleStructuredRows();
+      const rowIdx = rows.findIndex((r) => r.lineIndex === lineIndex);
+      if (rowIdx < 0) return;
+      const list = ws.responseWordWrap() ? wrappedListRef : nowrapListRef;
+      list?.scrollToIndex({ index: rowIdx, animated: false, viewPosition: 0.5 });
+    }, 0);
+  }
+
+  function revealMatchAndScroll(matchIdx: number, result: BodySearchResult): void {
+    const total = result.matches.length;
+    if (total === 0) return;
+    const wrappedIdx = ((matchIdx % total) + total) % total;
+    const targetMatch = result.matches[wrappedIdx];
+    const doc = structuredDoc();
+    const ancestors = collectAncestorFoldIds(doc, targetMatch.lineIndex);
+    const ancestorSet = new Set(ancestors);
+
+    updateActiveViewState((prev) => ({
+      ...prev,
+      activeMatchIndex: wrappedIdx,
+      foldedIds:
+        ancestors.length > 0
+          ? prev.foldedIds.filter((id) => !ancestorSet.has(id))
+          : prev.foldedIds,
+    }));
+
+    scrollToStructuredLine(targetMatch.lineIndex);
+  }
+
+  function handleToggleFold(foldId: string): void {
+    updateActiveViewState((prev) => {
+      const exists = prev.foldedIds.includes(foldId);
+      return {
+        ...prev,
+        foldedIds: exists
+          ? prev.foldedIds.filter((id) => id !== foldId)
+          : [...prev.foldedIds, foldId],
+      };
+    });
+  }
+
+  function handleFoldAll(): void {
+    const allIds = structuredDoc().foldableIds;
+    if (allIds.length === 0) return;
+    updateActiveViewState((prev) => ({ ...prev, foldedIds: [...allIds] }));
+  }
+
+  function handleUnfoldAll(): void {
+    updateActiveViewState((prev) => ({ ...prev, foldedIds: [] }));
+  }
+
+  function handleOpenSearch(): void {
+    updateActiveViewState((prev) => ({ ...prev, searchOpen: true }));
+    setTimeout(() => {
+      searchInputRef?.focus();
+    }, 0);
+  }
+
+  function handleToggleSearch(): void {
+    if (activeViewState().searchOpen) {
+      updateActiveViewState((prev) => ({ ...prev, searchOpen: false }));
+    } else {
+      handleOpenSearch();
+    }
+  }
+
+  function handleSearchQueryChange(value: string): void {
+    const doc = structuredDoc();
+    const caseSensitive = activeViewState().caseSensitive;
+    const nextResult = value
+      ? searchStructuredDocument(doc, value, caseSensitive)
+      : EMPTY_SEARCH;
+
+    if (nextResult.matches.length > 0) {
+      const firstLine = nextResult.matches[0].lineIndex;
+      const ancestors = collectAncestorFoldIds(doc, firstLine);
+      const ancestorSet = new Set(ancestors);
+      updateActiveViewState((prev) => ({
+        ...prev,
+        searchQuery: value,
+        activeMatchIndex: 0,
+        foldedIds:
+          ancestors.length > 0
+            ? prev.foldedIds.filter((id) => !ancestorSet.has(id))
+            : prev.foldedIds,
+      }));
+      scrollToStructuredLine(firstLine);
+    } else {
+      updateActiveViewState((prev) => ({
+        ...prev,
+        searchQuery: value,
+        activeMatchIndex: 0,
+      }));
+    }
+  }
+
+  function handleToggleCaseSensitive(): void {
+    const doc = structuredDoc();
+    const nextCase = !activeViewState().caseSensitive;
+    const query = activeViewState().searchQuery;
+    const nextResult = query
+      ? searchStructuredDocument(doc, query, nextCase)
+      : EMPTY_SEARCH;
+
+    if (nextResult.matches.length > 0) {
+      const firstLine = nextResult.matches[0].lineIndex;
+      const ancestors = collectAncestorFoldIds(doc, firstLine);
+      const ancestorSet = new Set(ancestors);
+      updateActiveViewState((prev) => ({
+        ...prev,
+        caseSensitive: nextCase,
+        activeMatchIndex: 0,
+        foldedIds:
+          ancestors.length > 0
+            ? prev.foldedIds.filter((id) => !ancestorSet.has(id))
+            : prev.foldedIds,
+      }));
+      scrollToStructuredLine(firstLine);
+    } else {
+      updateActiveViewState((prev) => ({
+        ...prev,
+        caseSensitive: nextCase,
+        activeMatchIndex: 0,
+      }));
+    }
+  }
+
+  function handleNextMatch(): void {
+    const res = searchResult();
+    if (res.matches.length === 0) return;
+    revealMatchAndScroll(clampedActiveMatchIndex() + 1, res);
+  }
+
+  function handlePrevMatch(): void {
+    const res = searchResult();
+    if (res.matches.length === 0) return;
+    revealMatchAndScroll(clampedActiveMatchIndex() - 1, res);
+  }
+
+  function handleCloseSearch(): void {
+    updateActiveViewState((prev) => ({
+      ...prev,
+      searchOpen: false,
+      searchQuery: "",
+      activeMatchIndex: 0,
+    }));
+  }
+
+  // Response body search keyboard shortcuts
+  keymap.bind(
+    {
+      "mod+f": () => {
+        if (hasResponse() && canShowStructuredTools()) {
+          handleOpenSearch();
+        }
+      },
+      "mod+g": () => {
+        if (
+          hasResponse() &&
+          canShowStructuredTools() &&
+          activeViewState().searchOpen
+        ) {
+          handleNextMatch();
+        }
+      },
+      "mod+shift+g": () => {
+        if (
+          hasResponse() &&
+          canShowStructuredTools() &&
+          activeViewState().searchOpen
+        ) {
+          handlePrevMatch();
+        }
+      },
+    },
+    { when: "always" },
+  );
+
+  const plainPrettyText = computed(() => {
+    const pretty = prettyResult();
+    return pretty.text || "(Empty response body)";
   });
 
   const headersList = computed(() => resp()?.headers ?? []);
@@ -444,19 +713,51 @@ export function ResponseViewer() {
           >
             {`→ ${resp()?.finalUrl ?? ""}`}
           </Text>
-          <Text
-            class={
-              prettyTokensInfo().highlightSkipped &&
-              tab().activeResponseTab === "pretty"
-                ? "text-[11px] text-amber-400"
-                : "hidden"
-            }
-          >
-            Large payload: plain mode
-          </Text>
         </View>
 
         <View class="flex-row items-center gap-1.5">
+          <View
+            class={
+              canShowStructuredTools()
+                ? "flex-row items-center gap-1.5"
+                : "hidden"
+            }
+          >
+            <View
+              class={
+                hasFoldableNodes() ? "flex-row items-center gap-1" : "hidden"
+              }
+            >
+              <AppButton
+                testID="res-fold-all-btn"
+                label="Fold All"
+                variant="ghost"
+                size="xs"
+                onPress={handleFoldAll}
+              />
+              <AppButton
+                testID="res-unfold-all-btn"
+                label="Unfold All"
+                variant="ghost"
+                size="xs"
+                disabled={activeViewState().foldedIds.length === 0}
+                onPress={handleUnfoldAll}
+              />
+            </View>
+            <AppButton
+              testID="res-search-toggle-btn"
+              label={
+                activeViewState().searchOpen && activeViewState().searchQuery
+                  ? `Search (${searchResult().matches.length})`
+                  : "Search"
+              }
+              variant="ghost"
+              size="xs"
+              selected={activeViewState().searchOpen}
+              onPress={handleToggleSearch}
+            />
+          </View>
+
           <View class={isBodyTab() ? "flex-row items-center gap-1.5" : "hidden"}>
             <AppButton
               testID="res-wordwrap-btn"
@@ -624,29 +925,63 @@ export function ResponseViewer() {
         <Visible
           when={tab().activeResponseTab === "pretty"}
           testID="res-pane-pretty"
-          class="flex-col flex-1"
+          class="flex-col flex-1 gap-1.5"
         >
+          <StructuredBodySearchBar
+            open={isStructuredPretty() && activeViewState().searchOpen}
+            query={activeViewState().searchQuery}
+            caseSensitive={activeViewState().caseSensitive}
+            matchCount={searchResult().matches.length}
+            activeMatchIndex={clampedActiveMatchIndex()}
+            truncated={searchResult().truncated}
+            onQueryChange={handleSearchQueryChange}
+            onToggleCaseSensitive={handleToggleCaseSensitive}
+            onPrevMatch={handlePrevMatch}
+            onNextMatch={handleNextMatch}
+            onClose={handleCloseSearch}
+            inputRef={(node) => {
+              searchInputRef = node;
+            }}
+          />
+
           <Visible
             when={ws.responseWordWrap()}
             testID="res-pretty-wrapped"
             class="flex-col flex-1"
           >
-            <Scroll bounces={false} class="flex-1 rounded-(--radius) border border-border bg-card">
-              <View selectable class="p-3 w-full">
-                <Text
-                  testID="res-pretty-text"
-                  class="font-mono text-xs leading-5 text-foreground"
-                >
-                  <Each of={prettyTokensInfo().tokens} key="index">
-                    {(tok) => (
-                      <Text class={jsonTokenColorClass(tok().type)}>
-                        {tok().text}
-                      </Text>
-                    )}
-                  </Each>
-                </Text>
-              </View>
-            </Scroll>
+            <Visible when={isStructuredPretty()} class="flex-col flex-1">
+              <StructuredBodyList
+                doc={structuredDoc()}
+                visibleRows={
+                  ws.responseWordWrap() ? visibleStructuredRows() : []
+                }
+                searchResult={searchResult()}
+                activeMatchIndex={clampedActiveMatchIndex()}
+                activeMatchLineIndex={activeMatchLineIndex()}
+                wordWrap={true}
+                testID="res-structured-list-wrapped"
+                onToggleFold={handleToggleFold}
+                listRef={(node) => {
+                  wrappedListRef = node;
+                }}
+              />
+            </Visible>
+
+            <Visible when={!isStructuredPretty()} class="flex-col flex-1">
+              <Scroll
+                bounces={false}
+                class="flex-1 rounded-(--radius) border border-border bg-card"
+              >
+                <View selectable class="p-3 w-full">
+                  <Text
+                    testID="res-pretty-text"
+                    class="font-mono text-xs leading-5 text-foreground"
+                  >
+                    {plainPrettyText()}
+                  </Text>
+                </View>
+              </Scroll>
+            </Visible>
           </Visible>
 
           <Visible
@@ -654,24 +989,41 @@ export function ResponseViewer() {
             testID="res-pretty-nowrap"
             class="flex-col flex-1"
           >
-            <Scroll bounces={false} class="flex-1 rounded-(--radius) border border-border bg-card">
-              <Scroll horizontal bounces={false} class="flex-1">
-                <View selectable class="p-3">
-                  <Text
-                    testID="res-pretty-text-nowrap"
-                    class="font-mono text-xs leading-5 text-foreground"
-                  >
-                    <Each of={prettyTokensInfo().tokens} key="index">
-                      {(tok) => (
-                        <Text class={jsonTokenColorClass(tok().type)}>
-                          {tok().text}
-                        </Text>
-                      )}
-                    </Each>
-                  </Text>
-                </View>
+            <Visible when={isStructuredPretty()} class="flex-col flex-1">
+              <StructuredBodyList
+                doc={structuredDoc()}
+                visibleRows={
+                  !ws.responseWordWrap() ? visibleStructuredRows() : []
+                }
+                searchResult={searchResult()}
+                activeMatchIndex={clampedActiveMatchIndex()}
+                activeMatchLineIndex={activeMatchLineIndex()}
+                wordWrap={false}
+                testID="res-structured-list-nowrap"
+                onToggleFold={handleToggleFold}
+                listRef={(node) => {
+                  nowrapListRef = node;
+                }}
+              />
+            </Visible>
+
+            <Visible when={!isStructuredPretty()} class="flex-col flex-1">
+              <Scroll
+                bounces={false}
+                class="flex-1 rounded-(--radius) border border-border bg-card"
+              >
+                <Scroll horizontal bounces={false} class="flex-1">
+                  <View selectable class="p-3">
+                    <Text
+                      testID="res-pretty-text-nowrap"
+                      class="font-mono text-xs leading-5 text-foreground"
+                    >
+                      {plainPrettyText()}
+                    </Text>
+                  </View>
+                </Scroll>
               </Scroll>
-            </Scroll>
+            </Visible>
           </Visible>
         </Visible>
 

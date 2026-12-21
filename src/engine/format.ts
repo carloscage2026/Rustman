@@ -30,7 +30,7 @@ export function minifyJson(
   }
 }
 
-type XmlTokenKind =
+export type XmlTokenKind =
   | "decl"
   | "comment"
   | "cdata"
@@ -39,7 +39,7 @@ type XmlTokenKind =
   | "selfClose"
   | "text";
 
-interface XmlToken {
+export interface XmlToken {
   kind: XmlTokenKind;
   value: string;
   tagName?: string;
@@ -50,7 +50,7 @@ function extractXmlTagName(tag: string): string {
   return m ? m[1] : "";
 }
 
-function tokenizeXml(input: string): XmlToken[] {
+export function tokenizeXml(input: string): XmlToken[] {
   const tokens: XmlToken[] = [];
   const len = input.length;
   let i = 0;

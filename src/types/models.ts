@@ -378,6 +378,7 @@ export interface PersistedWorkspaceState {
   tabs: PersistedSessionTab[];
   activeTabId: string | null;
   sidebarSection: SidebarSection;
+  sidebarExpandedIds?: string[];
   responseWordWrap: boolean;
   historyLimit: number;
 }

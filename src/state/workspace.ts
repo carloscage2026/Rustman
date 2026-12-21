@@ -778,6 +778,38 @@ function normalizeEnvironment(raw: Environment): Environment {
   };
 }
 
+function collectValidSidebarNodeIds(collections: Collection[]): Set<string> {
+  const ids = new Set<string>();
+  const visitFolders = (folders: CollectionFolder[]) => {
+    for (const folder of folders) {
+      ids.add(folder.id);
+      visitFolders(folder.folders);
+    }
+  };
+  for (const col of collections) {
+    ids.add(col.id);
+    visitFolders(col.folders);
+  }
+  return ids;
+}
+
+function normalizeSidebarExpandedIds(
+  raw: unknown,
+  validIds?: Set<string>,
+): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || item.length === 0) continue;
+    if (validIds && !validIds.has(item)) continue;
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
 function errorStatusLabel(error: RequestExecutionError): string {
   switch (error.kind) {
     case "timeout":
@@ -839,6 +871,7 @@ export function createWorkspaceStore(
   const activeTabId = signal<string>(initialTab.id);
 
   const sidebarSection = signal<SidebarSection>("collections");
+  const sidebarExpandedIds = signal<string[]>([]);
   const sidebarSearch = signal("");
   const responseWordWrap = signal(true);
   const importModalOpen = signal(false);
@@ -942,6 +975,7 @@ export function createWorkspaceStore(
       tabs: tabs().map(sanitizeSessionTabForPersist),
       activeTabId: activeTabId(),
       sidebarSection: sidebarSection(),
+      sidebarExpandedIds: [...sidebarExpandedIds()],
       responseWordWrap: responseWordWrap(),
       historyLimit: limit,
     };
@@ -1054,6 +1088,10 @@ export function createWorkspaceStore(
           if (VALID_SIDEBAR_SECTIONS.has(loaded.sidebarSection)) {
             sidebarSection.set(loaded.sidebarSection);
           }
+          const validNodeIds = collectValidSidebarNodeIds(sanitizedCols);
+          sidebarExpandedIds.set(
+            normalizeSidebarExpandedIds(loaded.sidebarExpandedIds, validNodeIds),
+          );
           if (typeof loaded.responseWordWrap === "boolean") {
             responseWordWrap.set(loaded.responseWordWrap);
           }
@@ -1122,6 +1160,7 @@ export function createWorkspaceStore(
     activeTabId,
     activeTab,
     sidebarSection,
+    sidebarExpandedIds,
     sidebarSearch,
     responseWordWrap,
     importModalOpen,
@@ -1598,10 +1637,22 @@ export function createWorkspaceStore(
     },
 
     deleteCollection(collectionId: string): void {
-      const exists = collections().some((c) => c.id === collectionId);
-      if (!exists) return;
+      const target = collections().find((c) => c.id === collectionId);
+      if (!target) return;
+      const removedNodeIds = new Set<string>([collectionId]);
+      const removedReqIds = new Set<string>();
+      for (const folder of target.folders) {
+        collectSubtreeIds(folder, removedNodeIds, removedReqIds);
+      }
+      const prevExpanded = sidebarExpandedIds();
+      const nextExpanded = prevExpanded.filter((id) => !removedNodeIds.has(id));
+      const expandedChanged = nextExpanded.length !== prevExpanded.length;
+
       batch(() => {
         collections.update((list) => list.filter((c) => c.id !== collectionId));
+        if (expandedChanged) {
+          sidebarExpandedIds.set(nextExpanded);
+        }
         if (scopeInspector()?.collectionId === collectionId) {
           scopeInspector.set(null);
         }
@@ -1619,6 +1670,11 @@ export function createWorkspaceStore(
         );
       });
       runPersist(() => repo.deleteCollection(collectionId));
+      if (expandedChanged) {
+        runPersist(() =>
+          repo.setSetting("workspace.sidebarExpandedIds", nextExpanded),
+        );
+      }
       scheduleSessionSave();
     },
 
@@ -1716,6 +1772,7 @@ export function createWorkspaceStore(
       let deleted = false;
       let removedFolders = new Set<string>();
       let removedRequests = new Set<string>();
+      let nextExpanded: string[] | null = null;
 
       batch(() => {
         collections.update((list) =>
@@ -1731,6 +1788,12 @@ export function createWorkspaceStore(
         );
 
         if (deleted) {
+          const prevExpanded = sidebarExpandedIds();
+          const pruned = prevExpanded.filter((id) => !removedFolders.has(id));
+          if (pruned.length !== prevExpanded.length) {
+            nextExpanded = pruned;
+            sidebarExpandedIds.set(pruned);
+          }
           const insp = scopeInspector();
           if (
             insp &&
@@ -1764,6 +1827,12 @@ export function createWorkspaceStore(
 
       if (deleted) {
         runPersist(() => repo.deleteFolder(folderId));
+        if (nextExpanded !== null) {
+          const persisted = nextExpanded;
+          runPersist(() =>
+            repo.setSetting("workspace.sidebarExpandedIds", persisted),
+          );
+        }
         scheduleSessionSave();
       }
     },
@@ -2380,6 +2449,29 @@ export function createWorkspaceStore(
       runPersist(() => repo.setSetting("workspace.sidebarSection", section));
     },
 
+    toggleSidebarNodeExpanded(nodeId: string): void {
+      if (!nodeId) return;
+      const prev = sidebarExpandedIds();
+      const exists = prev.includes(nodeId);
+      const next = exists
+        ? prev.filter((id) => id !== nodeId)
+        : [...prev, nodeId];
+      sidebarExpandedIds.set(next);
+      runPersist(() => repo.setSetting("workspace.sidebarExpandedIds", next));
+    },
+
+    setSidebarNodeExpanded(nodeId: string, expanded: boolean): void {
+      if (!nodeId) return;
+      const prev = sidebarExpandedIds();
+      const exists = prev.includes(nodeId);
+      if (expanded === exists) return;
+      const next = expanded
+        ? [...prev, nodeId]
+        : prev.filter((id) => id !== nodeId);
+      sidebarExpandedIds.set(next);
+      runPersist(() => repo.setSetting("workspace.sidebarExpandedIds", next));
+    },
+
     setSidebarSearch(query: string): void {
       sidebarSearch.set(query);
     },
@@ -2415,8 +2507,15 @@ export function createWorkspaceStore(
           ? result.nextActiveEnvId
           : null;
 
+      const validNodeIds = collectValidSidebarNodeIds(nextCols);
+      const nextExpanded = normalizeSidebarExpandedIds(
+        sidebarExpandedIds(),
+        validNodeIds,
+      );
+
       batch(() => {
         collections.set(nextCols);
+        sidebarExpandedIds.set(nextExpanded);
         environments.set(nextEnvs);
         globals.set(nextGlobals);
         history.set(nextHist);
