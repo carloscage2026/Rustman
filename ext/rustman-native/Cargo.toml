@@ -25,3 +25,8 @@ tokio-util = { version = "0.7", default-features = false }
 tower-layer = "0.3"
 tower-service = "0.3"
 url = "2"
+
+# Declarative assertions and extractors.
+jsonschema = { version = "0.67", default-features = false }
+regex = "1"
+serde_json_path = "0.7"

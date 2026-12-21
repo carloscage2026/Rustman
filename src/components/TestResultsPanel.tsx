@@ -186,9 +186,11 @@ export function TestResultsPanel(props: TestResultsPanelProps) {
                 {result().name}
               </Text>
               <Text class="text-[10px] font-mono text-muted-foreground">
-                {result().source.scope === "request"
-                  ? "Request"
-                  : `${result().source.scope === "collection" ? "Collection" : "Folder"}: ${result().source.name}`}
+                {result().source.phase === "assertion"
+                  ? "Assertion"
+                  : result().source.scope === "request"
+                    ? "Request"
+                    : `${result().source.scope === "collection" ? "Collection" : "Folder"}: ${result().source.name}`}
               </Text>
               <Text class="text-[10px] font-mono text-muted-foreground">
                 {formatDuration(result().durationMs)}

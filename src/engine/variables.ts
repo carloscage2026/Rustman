@@ -312,6 +312,12 @@ export function interpolateDraft(
 ): RequestDraft {
   const cloned = cloneRequestDraft(draft);
   cloned.url = interpolateString(cloned.url, variables);
+  if (cloned.pathVariables) {
+    cloned.pathVariables = cloned.pathVariables.map((p) => ({
+      ...p,
+      value: interpolateString(p.value, variables),
+    }));
+  }
   cloned.params = cloned.params.map((p) => ({
     ...p,
     key: interpolateString(p.key, variables),

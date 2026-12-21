@@ -18,6 +18,7 @@ import {
 } from "./format";
 import {
   appendQueryParamToUrl,
+  applyPathVariables,
   applyQueryParamsToUrl,
   parseQueryParamsFromUrl,
 } from "./url";
@@ -847,12 +848,14 @@ function buildExportUrl(
   variables?: Record<string, string>,
 ): string {
   if (!resolved.url.trim()) return "";
+  const rawUrl = applyPathVariables(draft.url, resolved.pathVariables);
+  const resolvedUrl = applyPathVariables(resolved.url, resolved.pathVariables);
 
   let targetUrl: string;
   if (draft.params.length > 0) {
-    const hashIdx = draft.url.indexOf("#");
-    const rawHash = hashIdx >= 0 ? draft.url.slice(hashIdx) : "";
-    const rawWithoutHash = hashIdx >= 0 ? draft.url.slice(0, hashIdx) : draft.url;
+    const hashIdx = rawUrl.indexOf("#");
+    const rawHash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : "";
+    const rawWithoutHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
     const qIdx = rawWithoutHash.indexOf("?");
     const rawBase = qIdx >= 0 ? rawWithoutHash.slice(0, qIdx) : rawWithoutHash;
 
@@ -866,7 +869,7 @@ function buildExportUrl(
       }
     }
   } else {
-    targetUrl = resolved.url;
+    targetUrl = resolvedUrl;
   }
 
   if (

@@ -19,6 +19,8 @@ Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS eng
   - `x-www-form-urlencoded`
   - `form-data` (multipart text fields + native file picker attachments via `Picker.pickFiles`)
 - **Rustman HTTP Engine (default):** Requests run on the Rust extension's own engine (`reqwest` on a dedicated `tokio` runtime, rustls with the system trust store, HTTP/1.1 and HTTP/2, system proxies), so they behave the same on macOS and Windows. Redirects are followed hop by hop and checked against `capabilities.network`; gzip, deflate and br bodies are decoded while `Content-Encoding` stays visible; bodies are capped at 100 MiB; and the response bar's **Timing** button shows DNS, Connect, Waiting, Download, protocol and received bytes. **Settings → HTTP engine** switches back to the system network stack (NSURLSession on macOS).
+- **Path Variables:** `:name` segments of the URL path (`/users/:id`) get a value table in the Params tab; values support `{{variables}}`, are percent-encoded, and round-trip with Postman's `url.variable`.
+- **Declarative Assertions & Extractors:** The request's **Assertions** tab checks the status, response time, size, headers, cookies, body text, regex captures or JSONPath (RFC 9535) values with operators such as equals, contains, comparisons, type, length, one-of and **JSON Schema** (draft-07 / 2020-12, no remote `$ref`), without writing scripts. Extractors save a JSONPath, header, cookie, regex, status or timing value into a local, environment, collection or global variable before the assertions and post-response scripts run. Both are evaluated by the Rust extension and export to Postman as equivalent `pm.test` code.
 - **Cookie Manager:** Cookies that responses set are kept in the engine's workspace jar (saved as `http-cookies`), sent on later requests and WebSocket handshakes, and listed by domain in the Top Bar's **Cookies** view, where they can be added, deleted or cleared.
 - **Execution Controls & Metrics:** Configurable timeout (`AbortSignal.timeout`), in-flight cancellation (`AbortController`), Follow Redirects toggle (`follow` vs `manual`), accurate latency (`ms`/`s`), UTF-8 byte size, status badge, final redirected URL, response headers, and comma-safe `Set-Cookie` parsing.
 - **Response Viewer:** Syntax-colored **Pretty** JSON/XML viewer (selectable text with Word Wrap toggle), **Raw**, **Headers** (with copy), **Cookies** (Name, Value, Domain/Path, Expires/Max-Age, Flags), and one-click Copy Body / Copy Headers.
@@ -59,6 +61,7 @@ Rustman/
 ├── App.test.tsx                           # End-to-end workspace smoke test (headless & macOS)
 ├── nsh.json                               # NSH app manifest, icon, dark/light theme & capabilities
 ├── ext/rustman-native/src/http/           # Rust HTTP engine: transport, cookie jars, body decoding, timings
+├── ext/rustman-native/src/checks/         # JSONPath / regex / JSON Schema assertions & extractors
 ├── tsconfig.json                          # Extends generated .nsh/tsconfig.json
 └── src/
     ├── desktop/
@@ -71,6 +74,7 @@ Rustman/
     ├── engine/
     │   ├── http.ts                        # Native CORS-free fetch execution, auth, body, timeout
     │   ├── transport.ts                   # Fetch adapters: Rustman HTTP engine & system stack
+    │   ├── checks.ts                      # Assertion/extractor metadata & native evaluation
     │   ├── requestExecution.ts            # Headless request preparation & run variable threading
     │   ├── collectionTree.ts              # Scope chains, request lookup & collection run order
     │   ├── variables.ts                   # {{variable}} map, interpolation & unresolved checks
@@ -94,6 +98,7 @@ Rustman/
         ├── RequestBuilder.tsx             # Method/URL bar, Params, Auth, Headers, Body & Settings
         ├── ResponseViewer.tsx             # Status/metrics bar, Pretty/Raw/Headers/Cookies tabs
         ├── Modals.tsx                     # Import, Save Request, Export & Prompt modals
+        ├── AssertionsEditor.tsx           # Assertions & variable extractors editor
         ├── CookieManager.tsx              # Workspace cookie jar viewer & editor
         ├── SettingsPanel.tsx              # App-wide settings (HTTP engine)
         ├── RequestResponse.test.tsx       # 6 Request/Response UI integration tests

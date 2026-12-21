@@ -15,7 +15,23 @@ export {
   normalizeRequestUrl,
   normalizeWebSocketUrl,
   parseQueryParamsFromUrl,
+  applyPathVariables,
+  extractPathVariableNames,
+  syncPathVariables,
 } from "./url";
+export {
+  ASSERTION_OPERATORS,
+  ASSERTION_SOURCES,
+  EXTRACTOR_SOURCES,
+  VARIABLE_WRITE_SCOPES,
+  describeAssertion,
+  detectNativeChecks,
+  evaluateChecks,
+  normalizeJsonPath,
+  operatorTakesExpected,
+  sourceNeedsTarget,
+} from "./checks";
+export type { AssertionOutcome, ChecksEvaluator, ExtractionOutcome } from "./checks";
 export {
   formatBodyPretty,
   formatByteSize,

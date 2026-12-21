@@ -2,6 +2,7 @@ use nsh_core::prelude::*;
 
 mod actor;
 mod body;
+mod checks;
 mod db;
 mod error;
 mod http;
@@ -392,6 +393,7 @@ fn register(registry: &mut Registry) {
         .module::<SqliteStore>()
         .module::<body::js::BodyFormat>()
         .module::<http::js::HttpEngine>()
+        .module::<checks::js::Checks>()
         .class::<body::js::BodyDocument>();
 }
 

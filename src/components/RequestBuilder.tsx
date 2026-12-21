@@ -22,6 +22,7 @@ import {
   upsertCookieRows,
 } from "../engine";
 import { resolveRequestScopeChain } from "../engine/collectionTree";
+import { syncPathVariables } from "../engine/url";
 import { useWorkspace } from "../types/contracts";
 import type {
   ApiKeyLocation,
@@ -44,6 +45,7 @@ import {
 import { BodyDocumentViewer } from "./BodyDocumentViewer";
 import { useBodyDocument } from "./bodyDocuments";
 import type { BodyDocumentSource } from "./bodyDocuments";
+import { AssertionsEditor } from "./AssertionsEditor";
 import { ScriptEditorPanel } from "./ScriptEditorPanel";
 import {
   AppButton,
@@ -135,6 +137,25 @@ export function RequestBuilder() {
 
   const tab = () => ws.activeTab();
   const draft = () => tab().draft;
+
+  const checksCount = computed(
+    () =>
+      (draft().assertions ?? []).filter((a) => a.enabled).length +
+      (draft().extractors ?? []).filter((e) => e.enabled).length,
+  );
+
+  const pathVariableRows = computed(
+    () => syncPathVariables(draft().url, draft().pathVariables) ?? [],
+  );
+
+  function setPathVariable(key: string, patch: { value?: string; description?: string }): void {
+    ws.updateActiveDraft((d) => ({
+      ...d,
+      pathVariables: (syncPathVariables(d.url, d.pathVariables) ?? []).map((row) =>
+        row.key === key ? { ...row, ...patch } : row,
+      ),
+    }));
+  }
 
   // Clear stale JSON syntax banner & cookie paste box when switching active tab
   effect(() => {
@@ -807,6 +828,31 @@ export function RequestBuilder() {
           </Tab>
 
           <Tab
+            testID="req-tab-assertions"
+            selected={tab().activeRequestTab === "assertions"}
+            onPress={() => ws.setActiveRequestSubTab("assertions")}
+            class="flex-row items-center gap-1.5 pb-2 border-b-2 border-transparent selected:border-primary"
+          >
+            <Text
+              class={`text-xs font-medium ${
+                tab().activeRequestTab === "assertions"
+                  ? "text-foreground"
+                  : "text-muted-foreground"
+              }`}
+            >
+              Assertions
+            </Text>
+            <View
+              testID="req-tab-assertions-badge"
+              class={checksCount() > 0 ? "rounded-full bg-sky-500/15 px-1.5 py-0.5" : "hidden"}
+            >
+              <Text class="text-[10px] font-mono font-semibold text-sky-400">
+                {String(checksCount())}
+              </Text>
+            </View>
+          </Tab>
+
+          <Tab
             testID="req-tab-settings"
             selected={tab().activeRequestTab === "settings"}
             onPress={() => ws.setActiveRequestSubTab("settings")}
@@ -848,6 +894,46 @@ export function RequestBuilder() {
       <View class="flex-col flex-1">
         {/* 1. PARAMS */}
         <Visible when={tab().activeRequestTab === "params"} testID="req-pane-params">
+          <View
+            testID="path-vars-section"
+            class={pathVariableRows().length > 0 ? "flex-col gap-1.5 pb-2 mb-1 border-b border-border" : "hidden"}
+          >
+            <Text class="text-[11px] font-semibold uppercase text-muted-foreground">
+              Path Variables
+            </Text>
+            <List
+              bounces={false}
+              estimatedItemSize={30}
+              each={pathVariableRows()}
+              keyExtractor={(r) => r.key}
+              style={{ height: Math.min(pathVariableRows().length, 4) * 34 }}
+              contentClass="gap-1"
+            >
+              {(row, index) => (
+                <View class="flex-row items-center gap-2 px-1">
+                  <Text class="w-[160px] text-xs font-mono font-semibold text-amber-400">
+                    {`:${row().key}`}
+                  </Text>
+                  <Input
+                    testID={`path-var-value-${index()}`}
+                    value={row().value}
+                    placeholder="Value (supports {{variables}})"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    onChange={({ value }) => setPathVariable(row().key, { value })}
+                    class="flex-1 rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
+                  />
+                  <Input
+                    testID={`path-var-desc-${index()}`}
+                    value={row().description ?? ""}
+                    placeholder="Description"
+                    onChange={({ value }) => setPathVariable(row().key, { description: value })}
+                    class="w-[200px] rounded border border-input bg-card px-2 py-1 text-xs text-muted-foreground"
+                  />
+                </View>
+              )}
+            </List>
+          </View>
           <KeyValueTable
             rows={draft().params}
             onChange={(rows) => ws.setActiveParams(rows)}
@@ -1603,6 +1689,20 @@ export function RequestBuilder() {
         </Visible>
 
         {/* 5. SCRIPTS */}
+        <Visible
+          when={tab().activeRequestTab === "assertions"}
+          testID="req-pane-assertions"
+          class="flex-col flex-1"
+        >
+          <AssertionsEditor
+            assertions={draft().assertions ?? []}
+            extractors={draft().extractors ?? []}
+            onAssertionsChange={(rules) => ws.updateActiveDraft((d) => ({ ...d, assertions: rules }))}
+            onExtractorsChange={(rules) => ws.updateActiveDraft((d) => ({ ...d, extractors: rules }))}
+            testIDPrefix="req-checks"
+          />
+        </Visible>
+
         <Visible
           when={tab().activeRequestTab === "scripts"}
           testID="req-pane-scripts"

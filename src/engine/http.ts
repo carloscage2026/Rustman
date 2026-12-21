@@ -7,7 +7,7 @@ import type {
 } from "../types/models";
 import { mergeCookieHeaderValue, parseSetCookieHeaders } from "./format";
 import type { TimedResponse } from "./transport";
-import { appendQueryParamToUrl, normalizeRequestUrl } from "./url";
+import { appendQueryParamToUrl, applyPathVariables, normalizeRequestUrl } from "./url";
 import {
   findUnresolvedVariables,
   interpolateDraft,
@@ -142,12 +142,14 @@ function buildTargetUrl(
   variables: Record<string, string>,
 ): string {
   if (!resolvedDraft.url.trim()) return "";
+  const rawUrl = applyPathVariables(rawDraft.url, resolvedDraft.pathVariables);
+  const resolvedUrl = applyPathVariables(resolvedDraft.url, resolvedDraft.pathVariables);
 
   let targetUrl: string;
   if (rawDraft.params.length > 0) {
-    const hashIdx = rawDraft.url.indexOf("#");
-    const rawHash = hashIdx >= 0 ? rawDraft.url.slice(hashIdx) : "";
-    const rawWithoutHash = hashIdx >= 0 ? rawDraft.url.slice(0, hashIdx) : rawDraft.url;
+    const hashIdx = rawUrl.indexOf("#");
+    const rawHash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : "";
+    const rawWithoutHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
     const qIdx = rawWithoutHash.indexOf("?");
     const rawBase = qIdx >= 0 ? rawWithoutHash.slice(0, qIdx) : rawWithoutHash;
 
@@ -161,7 +163,7 @@ function buildTargetUrl(
       }
     }
   } else {
-    targetUrl = resolvedDraft.url;
+    targetUrl = resolvedUrl;
   }
 
   if (

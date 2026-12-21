@@ -3,6 +3,7 @@ import {
   mergeCookieHeaderValue,
   parseCookieHeaderString,
   parseQueryParamsFromUrl,
+  syncPathVariables,
   upsertCookieRows,
 } from "../engine";
 import type {
@@ -18,6 +19,7 @@ import type {
   RawBodyLanguage,
   ScriptConfig,
 } from "../types/models";
+import { checksToPostmanScript } from "./postmanChecks";
 import {
   HTTP_METHODS,
   createBlankRequestDraft,
@@ -60,6 +62,8 @@ interface PostmanUrlObject {
   path?: unknown;
   query?: unknown;
   hash?: unknown;
+  /** Path variables (`:id`). */
+  variable?: unknown;
 }
 
 interface PostmanAuthObject {
@@ -307,12 +311,34 @@ function buildUrlFromPostmanObject(obj: PostmanUrlObject): string {
   return out;
 }
 
-export function parsePostmanUrl(raw: unknown): { url: string; params: KeyValueRow[] } {
+function parsePostmanPathVariables(url: string, raw: unknown): KeyValueRow[] | undefined {
+  const rows: KeyValueRow[] = [];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (!isPlainObject(entry)) continue;
+      const kv = entry as PostmanKvEntry;
+      const key = toStringOrEmpty(kv.key).trim();
+      if (!key) continue;
+      rows.push(
+        createKeyValueRow(key, toStringOrEmpty(kv.value), kv.disabled !== true, extractDescription(kv.description)),
+      );
+    }
+  }
+  return syncPathVariables(url, rows.length > 0 ? rows : undefined);
+}
+
+export function parsePostmanUrl(raw: unknown): {
+  url: string;
+  params: KeyValueRow[];
+  pathVariables?: KeyValueRow[];
+} {
   if (typeof raw === "string") {
     const url = raw.trim();
+    const pathVariables = syncPathVariables(url, undefined);
     return {
       url,
       params: parseQueryParamsFromUrl(url),
+      ...(pathVariables ? { pathVariables } : {}),
     };
   }
 
@@ -352,12 +378,15 @@ export function parsePostmanUrl(raw: unknown): { url: string; params: KeyValueRo
       url = applyQueryParamsToUrl(url, params);
     }
 
-    return { url, params };
+    const pathVariables = parsePostmanPathVariables(url, obj.variable);
+    return { url, params, ...(pathVariables ? { pathVariables } : {}) };
   }
 
+  const pathVariables = parsePostmanPathVariables(url, obj.variable);
   return {
     url,
     params: parseQueryParamsFromUrl(url),
+    ...(pathVariables ? { pathVariables } : {}),
   };
 }
 
@@ -660,7 +689,7 @@ function parsePostmanRequestItem(
     : undefined;
 
   const method = normalizeHttpMethod(reqObj.method);
-  const { url, params } = parsePostmanUrl(reqObj.url);
+  const { url, params, pathVariables } = parsePostmanUrl(reqObj.url);
   const { headers, cookies } = extractCookieHeaderRows(
     parsePostmanHeaders(reqObj.header),
   );
@@ -702,6 +731,7 @@ function parsePostmanRequestItem(
       method: isWs ? "GET" : method,
       url,
       params,
+      ...(pathVariables ? { pathVariables } : {}),
       headers,
       cookies,
       auth,
@@ -867,6 +897,7 @@ export function importPostmanCollectionV21(jsonText: string): {
 function exportPostmanUrl(
   rawUrl: string,
   params: KeyValueRow[],
+  pathVariables?: KeyValueRow[],
 ): Record<string, unknown> {
   const result: Record<string, unknown> = { raw: rawUrl };
   const trimmed = rawUrl.trim();
@@ -934,6 +965,15 @@ function exportPostmanUrl(
       if (!p.enabled) q.disabled = true;
       if (p.description) q.description = p.description;
       return q;
+    });
+  }
+
+  if (pathVariables && pathVariables.length > 0) {
+    result.variable = pathVariables.map((p) => {
+      const v: Record<string, unknown> = { key: p.key, value: p.value };
+      if (!p.enabled) v.disabled = true;
+      if (p.description) v.description = p.description;
+      return v;
     });
   }
 
@@ -1083,7 +1123,7 @@ function exportRequestItem(item: CollectionRequestItem): Record<string, unknown>
   const requestObj: Record<string, unknown> = {
     method: draft.method,
     header: headers,
-    url: exportPostmanUrl(draft.url, draft.params),
+    url: exportPostmanUrl(draft.url, draft.params, draft.pathVariables),
   };
 
   const auth = exportPostmanAuth(draft.auth);
@@ -1107,7 +1147,18 @@ function exportRequestItem(item: CollectionRequestItem): Record<string, unknown>
       ...(draft.ws ? { rustmanWs: draft.ws } : {}),
     };
   }
-  const events = exportPostmanEvents(draft.scripts);
+  // Declarative checks have no Postman form; they become test-script code.
+  const checksCode = checksToPostmanScript(draft.assertions, draft.extractors);
+  const events = exportPostmanEvents(
+    checksCode
+      ? {
+          ...draft.scripts,
+          postResponse: draft.scripts.postResponse.trim()
+            ? `${draft.scripts.postResponse}\n\n${checksCode}`
+            : checksCode,
+        }
+      : draft.scripts,
+  );
   if (events) {
     out.event = events;
   }

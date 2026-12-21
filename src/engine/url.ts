@@ -1,5 +1,5 @@
 import type { KeyValueRow } from "../types/models";
-import { createId } from "../types/models";
+import { createId, createKeyValueRow } from "../types/models";
 
 const TEMPLATE_SPLIT_REGEX = /(\{\{[^}]*\}\})/g;
 const SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
@@ -197,4 +197,87 @@ function encodePreservingTemplates(input: string): string {
         : encodeURIComponent(chunk),
     )
     .join("");
+}
+
+// ---------------------------------------------------------------------------
+// Path variables (`/users/:id`)
+// ---------------------------------------------------------------------------
+
+/** A path segment that starts with `:` and a name: `/:id`, `/:order_id`. */
+const PATH_VARIABLE_RE = /\/:([A-Za-z0-9_-]+)/g;
+
+/**
+ * Splits `url` into what comes before its path (scheme and authority, or a
+ * `{{baseUrl}}` prefix), the path, and the query and hash. Ports and IPv6
+ * literals are never part of the path, so they are never taken for variables.
+ */
+function splitUrlPath(url: string): { head: string; path: string; tail: string } {
+  const queryIdx = url.indexOf("?");
+  const hashIdx = url.indexOf("#");
+  let end = url.length;
+  if (queryIdx >= 0) end = Math.min(end, queryIdx);
+  if (hashIdx >= 0) end = Math.min(end, hashIdx);
+  const beforeTail = url.slice(0, end);
+  const schemeIdx = beforeTail.indexOf("://");
+  const start = beforeTail.indexOf("/", schemeIdx >= 0 ? schemeIdx + 3 : 0);
+  if (start < 0) return { head: beforeTail, path: "", tail: url.slice(end) };
+  return { head: beforeTail.slice(0, start), path: beforeTail.slice(start), tail: url.slice(end) };
+}
+
+/** Names of the URL's path variables, in order, each once. */
+export function extractPathVariableNames(url: string): string[] {
+  const names: string[] = [];
+  for (const match of splitUrlPath(url).path.matchAll(PATH_VARIABLE_RE)) {
+    if (!names.includes(match[1])) names.push(match[1]);
+  }
+  return names;
+}
+
+/**
+ * The path variable rows for `url`: one per variable name, keeping the
+ * values (and descriptions) of rows that still apply. `undefined` stays
+ * `undefined` for URLs without variables.
+ */
+export function syncPathVariables(
+  url: string,
+  existing: KeyValueRow[] | undefined,
+): KeyValueRow[] | undefined {
+  const names = extractPathVariableNames(url);
+  if (names.length === 0) {
+    return existing && existing.length > 0 ? [] : existing;
+  }
+  const byKey = new Map((existing ?? []).map((row) => [row.key, row]));
+  if (
+    existing &&
+    existing.length === names.length &&
+    existing.every((row, i) => row.key === names[i])
+  ) {
+    return existing;
+  }
+  return names.map((name) => byKey.get(name) ?? createKeyValueRow(name, "", true));
+}
+
+/** Percent-encodes what a path segment cannot hold, keeping `%XX` escapes. */
+function encodePathSegment(value: string): string {
+  return value.replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@%]/gu, (c) => encodeURIComponent(c));
+}
+
+/**
+ * Replaces the path's `:name` segments with the values of enabled rows. A
+ * variable without a value stays as written, so the request shows what is
+ * missing.
+ */
+export function applyPathVariables(url: string, rows: KeyValueRow[] | undefined): string {
+  if (!rows || rows.length === 0) return url;
+  const values = new Map<string, string>();
+  for (const row of rows) {
+    if (row.enabled && row.key && row.value.length > 0) values.set(row.key, row.value);
+  }
+  if (values.size === 0) return url;
+  const { head, path, tail } = splitUrlPath(url);
+  const replaced = path.replace(PATH_VARIABLE_RE, (match, name: string) => {
+    const value = values.get(name);
+    return value === undefined ? match : `/${encodePathSegment(value)}`;
+  });
+  return `${head}${replaced}${tail}`;
 }

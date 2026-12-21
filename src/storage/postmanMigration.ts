@@ -1172,6 +1172,7 @@ function parseHistoryArray(
     let method = normalizeHttpMethod(isWrappedV2 ? (item.request as Record<string, unknown>).method : item.method);
     let url = "";
     let params: KeyValueRow[] = [];
+    let pathVariables: KeyValueRow[] | undefined;
     let headers: KeyValueRow[] = [];
     let cookies: KeyValueRow[] = [];
     let auth: AuthConfig = createDefaultAuth();
@@ -1183,6 +1184,7 @@ function parseHistoryArray(
       const parsedUrl = parsePostmanUrl(reqObj.url);
       url = parsedUrl.url;
       params = parsedUrl.params;
+      pathVariables = parsedUrl.pathVariables;
       const extracted = extractCookieHeaderRows(
         parsePostmanHeaders(reqObj.header ?? reqObj.headers),
       );
@@ -1251,6 +1253,7 @@ function parseHistoryArray(
         method,
         url,
         params,
+        ...(pathVariables ? { pathVariables } : {}),
         headers,
         cookies,
         auth,

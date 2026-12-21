@@ -129,7 +129,8 @@ export interface WsTabRuntime {
   messages: WsMessageEntry[];
 }
 
-export type ScriptPhase = "prerequest" | "test";
+/** Where a test result or script error came from; `assertion`: a declarative assertion or extractor. */
+export type ScriptPhase = "prerequest" | "test" | "assertion";
 export type ScriptScopeKind = "collection" | "folder" | "request";
 
 export interface ScriptConfig {
@@ -239,12 +240,83 @@ export type MainView =
 
 export const REQUEST_VIEW: MainView = { kind: "request" };
 
+/** What a declarative assertion or condition reads from a response. */
+export type AssertionSource =
+  | "status"
+  | "responseTime"
+  | "size"
+  | "header"
+  | "cookie"
+  | "jsonpath"
+  | "body"
+  | "regex"
+  | "value";
+
+export type AssertionOperator =
+  | "eq"
+  | "neq"
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "contains"
+  | "notContains"
+  | "startsWith"
+  | "endsWith"
+  | "matches"
+  | "exists"
+  | "notExists"
+  | "isEmpty"
+  | "notEmpty"
+  | "typeIs"
+  | "lengthEq"
+  | "lengthGt"
+  | "lengthLt"
+  | "in"
+  | "matchesSchema";
+
+export interface AssertionRule {
+  id: string;
+  enabled: boolean;
+  /** Shown in test results; a description of the rule when empty. */
+  name?: string;
+  source: AssertionSource;
+  /** Header or cookie name, JSONPath, regex, or the value for `value`. */
+  target?: string;
+  op: AssertionOperator;
+  /** Supports `{{variables}}`, including ones extracted from the same response. */
+  expected?: string;
+}
+
+export type ExtractorSource = "jsonpath" | "header" | "cookie" | "regex" | "status" | "responseTime";
+
+/** Variable scope a script, extractor or workflow step writes to. */
+export type VariableWriteScope = "local" | "environment" | "collection" | "global";
+
+export interface ExtractorRule {
+  id: string;
+  enabled: boolean;
+  source: ExtractorSource;
+  /** JSONPath, header or cookie name, or regex. */
+  expression?: string;
+  /** Regex capture group (default: the first group, or the whole match). */
+  group?: number;
+  varName: string;
+  scope: VariableWriteScope;
+  /** Used when nothing matches. */
+  defaultValue?: string;
+}
+
 export interface RequestDraft {
   name: string;
   protocol?: RequestProtocol;
   method: HttpMethod;
   url: string;
   params: KeyValueRow[];
+  /** Values of the URL's `:name` path segments, in URL order. */
+  pathVariables?: KeyValueRow[];
+  assertions?: AssertionRule[];
+  extractors?: ExtractorRule[];
   headers: KeyValueRow[];
   cookies: KeyValueRow[];
   auth: AuthConfig;
@@ -333,6 +405,7 @@ export type RequestSubTab =
   | "cookies"
   | "body"
   | "scripts"
+  | "assertions"
   | "settings";
 export type ResponseSubTab =
   | "pretty"
@@ -604,6 +677,33 @@ export function createEnvVariable(
   };
 }
 
+export function createAssertionRule(overrides?: Partial<AssertionRule>): AssertionRule {
+  return {
+    id: createId("asr"),
+    enabled: true,
+    source: "status",
+    op: "eq",
+    expected: "200",
+    ...overrides,
+  };
+}
+
+export function createExtractorRule(overrides?: Partial<ExtractorRule>): ExtractorRule {
+  return {
+    id: createId("ext"),
+    enabled: true,
+    source: "jsonpath",
+    expression: "",
+    varName: "",
+    scope: "environment",
+    ...overrides,
+  };
+}
+
+function cloneOptionalRows<T extends object>(rows: T[] | undefined): T[] | undefined {
+  return rows ? rows.map((r) => ({ ...r })) : undefined;
+}
+
 export function createDefaultAuth(): AuthConfig {
   return {
     type: "none",
@@ -737,6 +837,9 @@ export function createBlankRequestDraft(
     method: overrides?.method ?? "GET",
     url: overrides?.url ?? "",
     params: overrides?.params ? overrides.params.map((r) => ({ ...r })) : [],
+    ...(overrides?.pathVariables ? { pathVariables: cloneOptionalRows(overrides.pathVariables) } : {}),
+    ...(overrides?.assertions ? { assertions: cloneOptionalRows(overrides.assertions) } : {}),
+    ...(overrides?.extractors ? { extractors: cloneOptionalRows(overrides.extractors) } : {}),
     headers: overrides?.headers ? overrides.headers.map((r) => ({ ...r })) : [],
     cookies: overrides?.cookies ? overrides.cookies.map((r) => ({ ...r })) : [],
     auth: { ...createDefaultAuth(), ...(overrides?.auth ?? {}) },
@@ -780,6 +883,9 @@ export function cloneRequestDraft(
     method: draft.method,
     url: draft.url,
     params: draft.params.map((r) => ({ ...r })),
+    ...(draft.pathVariables ? { pathVariables: cloneOptionalRows(draft.pathVariables) } : {}),
+    ...(draft.assertions ? { assertions: cloneOptionalRows(draft.assertions) } : {}),
+    ...(draft.extractors ? { extractors: cloneOptionalRows(draft.extractors) } : {}),
     headers: draft.headers.map((r) => ({ ...r })),
     cookies: (draft.cookies ?? []).map((r) => ({ ...r })),
     auth: { ...draft.auth },

@@ -17,8 +17,10 @@
  */
 
 import type {
+  AssertionRule,
   ConsoleEntry,
   ConsoleLogLevel,
+  ExtractorRule,
   ConsoleNetworkEntry,
   EnvVariable,
   HttpMethod,
@@ -38,6 +40,8 @@ import {
   createId,
   createKeyValueRow,
 } from "../types/models";
+import type { ChecksEvaluator } from "./checks";
+import { describeAssertion, detectNativeChecks, evaluateChecks } from "./checks";
 import { CryptoJS } from "./cryptoShim";
 import { createExpect, createResponseToAssertion } from "./expect";
 import type { ExecuteHttpResult } from "./http";
@@ -110,6 +114,11 @@ export interface ExecuteWithScriptsOptions {
   info?: ScriptExecutionInfo;
   /** Interpreter step budget per script (default 250,000). */
   maxScriptSteps?: number;
+  /** Assertions and extractors run after the request's own (a scenario step's). */
+  additionalAssertions?: AssertionRule[];
+  additionalExtractors?: ExtractorRule[];
+  /** Evaluates declarative rules (default: the native `Checks` module). */
+  checks?: ChecksEvaluator | null;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   scriptTimeoutMs?: number;
@@ -1539,10 +1548,143 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// 4-Phase Orchestrator: Pre-request -> HTTP -> Post-response -> Summary
+// Declarative Assertions & Extractors
+// ---------------------------------------------------------------------------
+
+function writeScope(vars: ScriptVariableContext, scope: ExtractorRule["scope"], key: string, value: string): void {
+  switch (scope) {
+    case "local":
+      vars.local.set(key, value);
+      return;
+    case "collection":
+      vars.collection.set(key, value);
+      return;
+    case "global":
+      vars.globals.set(key, value);
+      return;
+    default:
+      vars.environment.set(key, value);
+  }
+}
+
+function interpolateRule(rule: AssertionRule, vars: ScriptVariableContext): AssertionRule {
+  return {
+    ...rule,
+    ...(rule.target !== undefined ? { target: vars.replaceIn(rule.target) } : {}),
+    ...(rule.expected !== undefined ? { expected: vars.replaceIn(rule.expected) } : {}),
+  };
+}
+
+async function runDeclarativeChecks(params: {
+  draft: RequestDraft;
+  assertions: AssertionRule[];
+  extractors: ExtractorRule[];
+  response: HttpResponseData;
+  vars: ScriptVariableContext;
+  testResults: TestAssertionResult[];
+  info: ScriptExecutionInfo;
+  evaluator: ChecksEvaluator | null;
+  onConsoleEntry?: (entry: ConsoleEntry) => void;
+}): Promise<void> {
+  const assertions = params.assertions.filter((a) => a.enabled);
+  const extractors = params.extractors.filter((e) => e.enabled && e.varName.trim().length > 0);
+  if (assertions.length === 0 && extractors.length === 0) return;
+
+  const source: ScriptSourceInfo = {
+    scope: "request",
+    name: params.draft.name || "Untitled Request",
+    phase: "assertion",
+    ...(params.info.requestId ? { scopeId: params.info.requestId } : {}),
+  };
+  const log = (level: ConsoleLogLevel, summary: string) =>
+    params.onConsoleEntry?.({
+      kind: "log",
+      id: createId("clog"),
+      timestamp: Date.now(),
+      level,
+      summary,
+      details: [],
+      source,
+    });
+  const started = performance.now();
+
+  const applyExtractions = (outcomes: Awaited<ReturnType<typeof evaluateChecks>>["extractions"]) => {
+    for (const rule of extractors) {
+      const outcome = outcomes.find((o) => o.id === rule.id);
+      const name = rule.varName.trim();
+      if (outcome?.ok && outcome.value !== undefined) {
+        writeScope(params.vars, rule.scope, name, outcome.value);
+        log(outcome.message ? "warn" : "info", `Extracted ${name} = ${outcome.value}${outcome.message ? ` (${outcome.message})` : ""}`);
+      } else {
+        params.testResults.push({
+          id: createId("tst"),
+          name: `Extract ${name}`,
+          passed: false,
+          error: outcome?.message ?? "Nothing was extracted",
+          durationMs: 0,
+          source,
+        });
+      }
+    }
+  };
+
+  try {
+    // Assertions that name variables resolve them after extraction.
+    const needsSecondPass =
+      extractors.length > 0 &&
+      assertions.some((a) => (a.target ?? "").includes("{{") || (a.expected ?? "").includes("{{"));
+    let assertionOutcomes: Awaited<ReturnType<typeof evaluateChecks>>["assertions"];
+    if (needsSecondPass) {
+      const first = await evaluateChecks(params.evaluator, params.response, [], extractors);
+      applyExtractions(first.extractions);
+      const second = await evaluateChecks(
+        params.evaluator,
+        params.response,
+        assertions.map((a) => interpolateRule(a, params.vars)),
+        [],
+      );
+      assertionOutcomes = second.assertions;
+    } else {
+      const both = await evaluateChecks(
+        params.evaluator,
+        params.response,
+        assertions.map((a) => interpolateRule(a, params.vars)),
+        extractors,
+      );
+      applyExtractions(both.extractions);
+      assertionOutcomes = both.assertions;
+    }
+
+    const durationMs = Math.max(0, Math.round(performance.now() - started));
+    for (const rule of assertions) {
+      const outcome = assertionOutcomes.find((o) => o.id === rule.id);
+      params.testResults.push({
+        id: createId("tst"),
+        name: rule.name?.trim() || describeAssertion(rule),
+        passed: Boolean(outcome?.passed),
+        ...(outcome?.passed ? {} : { error: outcome?.message ?? "The assertion did not run" }),
+        durationMs: assertions.length > 0 ? Math.round(durationMs / assertions.length) : 0,
+        source,
+      });
+    }
+  } catch (err) {
+    params.testResults.push({
+      id: createId("tst"),
+      name: "Assertions",
+      passed: false,
+      error: err instanceof Error ? err.message : String(err),
+      durationMs: 0,
+      source,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Orchestrator: Pre-request -> HTTP -> Extract & assert -> Post-response
 // ---------------------------------------------------------------------------
 
 export function formatScriptSourceLabel(source: ScriptSourceInfo): string {
+  if (source.phase === "assertion") return `Assertion · ${source.name}`;
   const phaseLabel = source.phase === "prerequest" ? "Pre" : "Post";
   const scopeLabel: Record<ScriptScopeKind, string> = {
     collection: "Collection",
@@ -1627,7 +1769,22 @@ export async function executeRequestWithScripts(
     workingDraft.method,
   );
 
-  // Phase 3: Post-response script chain (only when a response was received)
+  // Phase 3: Extractors, then assertions (they may use what was extracted)
+  if (httpResult.ok && !options.signal?.aborted) {
+    await runDeclarativeChecks({
+      draft: workingDraft,
+      assertions: [...(workingDraft.assertions ?? []), ...(options.additionalAssertions ?? [])],
+      extractors: [...(workingDraft.extractors ?? []), ...(options.additionalExtractors ?? [])],
+      response: httpResult.response,
+      vars,
+      testResults,
+      info,
+      evaluator: options.checks !== undefined ? options.checks : detectNativeChecks(),
+      onConsoleEntry: options.onConsoleEntry,
+    });
+  }
+
+  // Phase 4: Post-response script chain (only when a response was received)
   if (httpResult.ok && !options.signal?.aborted) {
     for (const entry of options.postResponseChain) {
       if (options.signal?.aborted) break;

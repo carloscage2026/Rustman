@@ -15,6 +15,7 @@ import {
   parseQueryParamsFromUrl,
   prepareRequestExecution,
   prepareWebSocketHandshake,
+  syncPathVariables,
 } from "../engine";
 import type {
   ExecuteWithScriptsResult,
@@ -513,6 +514,7 @@ const VALID_REQUEST_SUB_TABS: ReadonlySet<string> = new Set([
   "cookies",
   "body",
   "scripts",
+  "assertions",
   "settings",
 ]);
 const VALID_RESPONSE_SUB_TABS: ReadonlySet<string> = new Set([
@@ -1264,11 +1266,15 @@ export function createWorkspaceStore(
     },
 
     setActiveUrl(url: string): void {
-      updateActiveDraft((d) => ({
-        ...d,
-        url,
-        params: parseQueryParamsFromUrl(url, d.params),
-      }));
+      updateActiveDraft((d) => {
+        const pathVariables = syncPathVariables(url, d.pathVariables);
+        return {
+          ...d,
+          url,
+          params: parseQueryParamsFromUrl(url, d.params),
+          ...(pathVariables ? { pathVariables } : {}),
+        };
+      });
     },
 
     setActiveParams(params: KeyValueRow[]): void {
