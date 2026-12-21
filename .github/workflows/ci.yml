@@ -34,6 +34,9 @@ jobs:
           test -f assets/icon.png
           sips -g pixelWidth -g pixelHeight -g format assets/icon.png
 
+      - name: Run native Rust SQLite unit tests
+        run: cargo test --manifest-path ext/rustman-native/Cargo.toml
+
       - name: Type-check with nsh check
         run: nsh check
 

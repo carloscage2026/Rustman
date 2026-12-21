@@ -352,6 +352,80 @@ export interface PersistedWorkspaceSnapshot {
   globals?: EnvVariable[];
 }
 
+export const DEFAULT_HISTORY_LIMIT = 2000;
+export const HISTORY_LIMIT_OPTIONS = [200, 500, 1000, 2000, 5000] as const;
+
+export type DatabaseBackendKind = "sqlite" | "fs" | "storage";
+
+export interface PersistedSessionTab {
+  id: string;
+  collectionId: string | null;
+  folderId: string | null;
+  savedRequestId: string | null;
+  dirty: boolean;
+  activeRequestTab: RequestSubTab;
+  activeResponseTab: ResponseSubTab;
+  draft: RequestDraft;
+}
+
+export interface PersistedWorkspaceState {
+  initialized: boolean;
+  collections: Collection[];
+  history: HistoryEntry[];
+  environments: Environment[];
+  activeEnvId: string | null;
+  globals: EnvVariable[];
+  tabs: PersistedSessionTab[];
+  activeTabId: string | null;
+  sidebarSection: SidebarSection;
+  responseWordWrap: boolean;
+  historyLimit: number;
+}
+
+export interface DatabaseCounts {
+  collections: number;
+  folders: number;
+  requests: number;
+  environments: number;
+  variables: number;
+  history: number;
+  sessionTabs: number;
+}
+
+export interface DatabaseStatus {
+  dbPath: string | null;
+  backend: DatabaseBackendKind;
+  schemaVersion: number;
+  journalMode: string;
+  dbSizeBytes: number;
+  walSizeBytes: number;
+  pageCount: number;
+  pageSize: number;
+  freelistCount: number;
+  historyLimit: number;
+  counts: DatabaseCounts;
+}
+
+export interface DatabaseIntegrityReport {
+  ok: boolean;
+  messages: string[];
+  foreignKeyViolations: number;
+  checkedAt: number;
+}
+
+export interface DatabaseBackupResult {
+  path: string | null;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+export interface DatabaseVacuumResult {
+  beforeBytes: number;
+  afterBytes: number;
+  reclaimedBytes: number;
+  completedAt: number;
+}
+
 // ---------------------------------------------------------------------------
 // Factory & Clone Helpers
 // ---------------------------------------------------------------------------

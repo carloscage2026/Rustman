@@ -1,6 +1,8 @@
 import * as fs from "fs/promises";
 import { Storage } from "nsh";
+import { SqliteStore } from "rustman/native";
 import type { StoreAdapter } from "../types/contracts";
+import type { DatabaseBackendKind } from "../types/models";
 
 const DEFAULT_KEY_PREFIX = "rustman:";
 /** Keep writes safely below NSH's 8 MiB `fs.writeFile` ceiling. */
@@ -26,20 +28,22 @@ export interface StorageLike {
 export interface StoreAdapterOptions {
   /**
    * Override `process.dataDir`:
-   * - non-empty string forces the `fs/promises` backend rooted at that path
+   * - non-empty string forces the SQLite / `fs/promises` backend rooted at that path
    * - `null` forces the `Storage` fallback backend
    * - `undefined` auto-detects `process.dataDir != null`
    */
   dataDir?: string | null;
-  /** Optional `fs/promises` implementation override (useful for unit tests). */
+  /** Optional `fs/promises` implementation override (useful for unit tests; forces FS backend). */
   fsImpl?: FsLike;
   /** Optional `Storage` implementation override (useful for unit tests). */
   storageImpl?: StorageLike;
+  /** Prefer SQLite `app_settings` table when `dataDir` is set and no `fsImpl` is provided (default: true). */
+  preferSqlite?: boolean;
   /** Key prefix for the `Storage` backend (defaults to `"rustman:"`). */
   keyPrefix?: string;
 }
 
-function detectProcessDataDir(): string | null {
+export function detectProcessDataDir(): string | null {
   try {
     if (
       typeof process !== "undefined" &&
@@ -129,6 +133,67 @@ export function createStoreAdapter(
 
   if (resolvedDataDir !== null && resolvedDataDir.length > 0) {
     const baseDir = resolvedDataDir;
+    const useSqlite =
+      options?.fsImpl === undefined &&
+      options?.preferSqlite !== false &&
+      typeof SqliteStore !== "undefined" &&
+      SqliteStore !== null &&
+      typeof (SqliteStore as { getSetting?: unknown }).getSetting === "function";
+
+    if (useSqlite) {
+      const dbPath = `${baseDir}/rustman.db`;
+      const sqlite = SqliteStore as unknown as {
+        getSetting(dbPath: string, key: string): Promise<string | null>;
+        setSetting(dbPath: string, key: string, valueJson: string): Promise<void>;
+        deleteSetting(dbPath: string, key: string): Promise<void>;
+      };
+
+      return {
+        async readJson<T>(key: string): Promise<T | null> {
+          const inflight = pendingByKey.get(key);
+          if (inflight) {
+            await inflight;
+          }
+          try {
+            const raw = await sqlite.getSetting(dbPath, key);
+            if (!raw || !raw.trim()) return null;
+            return JSON.parse(raw) as T;
+          } catch {
+            return null;
+          }
+        },
+
+        async writeJson<T>(key: string, data: T): Promise<void> {
+          const payload = JSON.stringify(data);
+          await enqueueKeyOp(key, async () => {
+            await sqlite.setSetting(dbPath, key, payload);
+          });
+        },
+
+        async remove(key: string): Promise<void> {
+          await enqueueKeyOp(key, async () => {
+            await sqlite.deleteSetting(dbPath, key);
+          });
+        },
+
+        async writeTextFile(
+          filename: string,
+          content: string,
+        ): Promise<string | null> {
+          const safeName = sanitizeExportFilename(filename);
+          const exportsDir = `${baseDir}/exports`;
+          const outPath = `${exportsDir}/${safeName}`;
+          await fs.mkdir(exportsDir, { recursive: true });
+          await fs.writeFile(outPath, content);
+          return outPath;
+        },
+
+        backendName(): DatabaseBackendKind {
+          return "sqlite";
+        },
+      };
+    }
+
     const fsImpl: FsLike = options?.fsImpl ?? fs;
 
     return {
@@ -201,7 +266,7 @@ export function createStoreAdapter(
         return outPath;
       },
 
-      backendName(): "fs" | "storage" {
+      backendName(): DatabaseBackendKind {
         return "fs";
       },
     };
@@ -255,7 +320,7 @@ export function createStoreAdapter(
       return null;
     },
 
-    backendName(): "fs" | "storage" {
+    backendName(): DatabaseBackendKind {
       return "storage";
     },
   };
@@ -311,7 +376,7 @@ export function createMemoryStoreAdapter(
       files.set(outPath, content);
       return outPath;
     },
-    backendName(): "fs" | "storage" {
+    backendName(): DatabaseBackendKind {
       return supportFiles ? "fs" : "storage";
     },
   };

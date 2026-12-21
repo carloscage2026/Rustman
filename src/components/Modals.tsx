@@ -23,6 +23,7 @@ import { useWorkspace } from "../types/contracts";
 import type { CollectionFolder, ImportModalMode } from "../types/models";
 import type { DropdownOption } from "./ui";
 import { AppButton, DropdownMenu, ModalDialog, Visible } from "./ui";
+import { DatabaseModal } from "./DatabaseModal";
 import { MigrationWizardModal } from "./MigrationWizardModal";
 import { UpdateModal } from "./UpdateModal";
 
@@ -808,6 +809,11 @@ export function Modals() {
       {/* 6. SOFTWARE UPDATE MODAL (STABLE & BETA CHANNELS)                   */}
       {/* ------------------------------------------------------------------- */}
       <UpdateModal />
+
+      {/* ------------------------------------------------------------------- */}
+      {/* 7. SQLITE DATABASE & STORAGE MANAGEMENT MODAL                       */}
+      {/* ------------------------------------------------------------------- */}
+      <DatabaseModal />
     </>
   );
 }

@@ -1,0 +1,627 @@
+use nsh_core::prelude::*;
+
+mod actor;
+mod db;
+mod error;
+mod repo;
+mod schema;
+mod types;
+
+use crate::actor::run_db;
+use crate::error::DbError;
+use crate::types::{
+    CollectionDto, CollectionFolderDto, CollectionRequestItemDto, EnvVariableDto, EnvironmentDto,
+    HistoryEntryDto, PersistedSessionTabDto, WorkspaceStateDto,
+};
+
+fn map_err(err: DbError) -> String {
+    err.to_string()
+}
+
+/// Embedded SQLite persistence module for Rustman.
+#[module]
+pub struct SqliteStore;
+
+#[module]
+impl SqliteStore {
+    /// Opens or initializes the SQLite database at `db_path` and returns its JSON status.
+    pub async fn open(db_path: String) -> Result<String, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            let status = repo::maintenance::get_status(conn, &db_path)?;
+            Ok(serde_json::to_string(&status)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Closes a cached SQLite connection (or all connections when `db_path` is omitted).
+    pub async fn close(db_path: Option<String>) -> Result<(), String> {
+        run_db(move |reg| {
+            reg.close(db_path.as_deref());
+            Ok(())
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Loads the full normalized workspace state (collections, envs, globals, history, session tabs, settings).
+    pub async fn load_workspace(db_path: String) -> Result<String, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            let state = repo::bootstrap::load_workspace(conn)?;
+            Ok(serde_json::to_string(&state)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Seeds a fresh, uninitialized workspace database atomically (no-op if already initialized).
+    pub async fn seed_workspace(db_path: String, payload_json: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let state: WorkspaceStateDto = serde_json::from_str(&payload_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::bootstrap::seed_workspace(conn, &state)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Replaces workspace entities inside a single transaction (used by bulk migration).
+    pub async fn replace_workspace(db_path: String, payload_json: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let state: WorkspaceStateDto = serde_json::from_str(&payload_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::bootstrap::replace_workspace(conn, &state)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Inserts or updates a collection's metadata and scripts.
+    pub async fn upsert_collection(
+        db_path: String,
+        collection_json: String,
+        sort_order: i64,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let col: CollectionDto = serde_json::from_str(&collection_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::collections::upsert_collection(conn, &col, sort_order)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Inserts or replaces an entire collection tree (metadata, nested folders, requests, and collection variables).
+    pub async fn upsert_collection_tree(
+        db_path: String,
+        collection_json: String,
+        sort_order: i64,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let col: CollectionDto = serde_json::from_str(&collection_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::collections::upsert_collection_tree(conn, &col, sort_order)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a collection, cascading its folders, requests, and scoped variables.
+    pub async fn delete_collection(
+        db_path: String,
+        collection_id: String,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::collections::delete_collection(conn, &collection_id)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Inserts or updates a folder's metadata and scripts within a collection.
+    pub async fn upsert_folder(
+        db_path: String,
+        collection_id: String,
+        parent_folder_id: Option<String>,
+        folder_json: String,
+        sort_order: i64,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let folder: CollectionFolderDto = serde_json::from_str(&folder_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::collections::upsert_folder(
+                conn,
+                &collection_id,
+                parent_folder_id.as_deref(),
+                &folder,
+                sort_order,
+            )
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a folder and cascades nested subfolders and requests.
+    pub async fn delete_folder(db_path: String, folder_id: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::collections::delete_folder(conn, &folder_id)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Inserts or updates a saved request item within a collection or folder.
+    pub async fn upsert_request(
+        db_path: String,
+        collection_id: String,
+        folder_id: Option<String>,
+        request_json: String,
+        sort_order: i64,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let req: CollectionRequestItemDto = serde_json::from_str(&request_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::collections::upsert_request(
+                conn,
+                &collection_id,
+                folder_id.as_deref(),
+                &req,
+                sort_order,
+            )
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a saved request by ID.
+    pub async fn delete_request(db_path: String, request_id: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::collections::delete_request(conn, &request_id)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Inserts or updates an environment and its variables.
+    pub async fn upsert_environment(
+        db_path: String,
+        env_json: String,
+        sort_order: i64,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let env: EnvironmentDto = serde_json::from_str(&env_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::variables::upsert_environment(conn, &env, sort_order)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes an environment and its variables, clearing `activeEnvId` if selected.
+    pub async fn delete_environment(db_path: String, env_id: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::variables::delete_environment(conn, &env_id)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Replaces all variables for a scope (`global`, `environment`, or `collection`).
+    pub async fn replace_variables(
+        db_path: String,
+        scope_type: String,
+        scope_id: String,
+        vars_json: String,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let vars: Vec<EnvVariableDto> = serde_json::from_str(&vars_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::variables::replace_variables(conn, &scope_type, &scope_id, &vars)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Appends a request history entry and trims entries beyond `limit`.
+    pub async fn append_history(
+        db_path: String,
+        entry_json: String,
+        limit: i64,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let entry: HistoryEntryDto = serde_json::from_str(&entry_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::history::append_history(conn, &entry, limit)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a single request history entry.
+    pub async fn delete_history(db_path: String, entry_id: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::history::delete_history(conn, &entry_id)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Clears all request history entries.
+    pub async fn clear_history(db_path: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::history::clear_history(conn)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Prunes oldest history entries beyond `limit` and returns the number of deleted rows.
+    pub async fn prune_history(db_path: String, limit: i64) -> Result<i64, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::history::prune_history(conn, limit)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Persists open session tabs and the active tab ID atomically.
+    pub async fn save_session(
+        db_path: String,
+        tabs_json: String,
+        active_tab_id: Option<String>,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let tabs: Vec<PersistedSessionTabDto> = serde_json::from_str(&tabs_json)?;
+            let conn = reg.get_or_open(&db_path)?;
+            repo::session::save_session(conn, &tabs, active_tab_id.as_deref())
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Reads a JSON setting value from `app_settings`.
+    pub async fn get_setting(db_path: String, key: String) -> Result<Option<String>, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::settings::get_setting(conn, &key)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Upserts a JSON setting value in `app_settings`.
+    pub async fn set_setting(
+        db_path: String,
+        key: String,
+        value_json: String,
+    ) -> Result<(), String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::settings::set_setting(conn, &key, &value_json)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a key from `app_settings`.
+    pub async fn delete_setting(db_path: String, key: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::settings::delete_setting(conn, &key)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Returns SQLite status metrics, file sizes, WAL mode, and table row counts as JSON.
+    pub async fn get_status(db_path: String) -> Result<String, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            let status = repo::maintenance::get_status(conn, &db_path)?;
+            Ok(serde_json::to_string(&status)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Runs `PRAGMA integrity_check` and `PRAGMA foreign_key_check` and returns the report as JSON.
+    pub async fn check_integrity(db_path: String) -> Result<String, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            let report = repo::maintenance::check_integrity(conn)?;
+            Ok(serde_json::to_string(&report)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Performs a WAL-safe online SQLite backup to `target_path` and returns metadata as JSON.
+    pub async fn backup_database(
+        db_path: String,
+        target_path: String,
+    ) -> Result<String, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            let res = repo::maintenance::backup_database(conn, &target_path)?;
+            Ok(serde_json::to_string(&res)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Exports the full normalized workspace snapshot as pretty JSON to `target_path`.
+    pub async fn export_workspace_json(
+        db_path: String,
+        target_path: String,
+    ) -> Result<String, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            let res = repo::maintenance::export_workspace_json(conn, &target_path)?;
+            Ok(serde_json::to_string(&res)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Checkpoints WAL and compacts the SQLite file via `VACUUM`, returning byte delta as JSON.
+    pub async fn vacuum_database(db_path: String) -> Result<String, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            let res = repo::maintenance::vacuum_database(conn, &db_path)?;
+            Ok(serde_json::to_string(&res)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+}
+
+#[native_module("rustman/native")]
+fn register(registry: &mut Registry) {
+    registry.module::<SqliteStore>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ScriptConfigDto;
+
+    fn sample_draft(name: &str, method: &str, url: &str) -> serde_json::Value {
+        serde_json::json!({
+            "name": name,
+            "method": method,
+            "url": url,
+            "params": [],
+            "headers": [],
+            "cookies": [],
+            "auth": { "type": "none" },
+            "body": { "mode": "none", "rawLanguage": "json", "raw": "", "urlencoded": [], "formdata": [] },
+            "settings": { "timeoutMs": 30000, "followRedirects": true },
+            "scripts": { "preRequest": "", "postResponse": "" }
+        })
+    }
+
+    #[test]
+    fn relational_crud_cascades_and_tree_reconstruction() {
+        let mut conn = db::open_connection(":memory:test-crud").unwrap();
+
+        let col = CollectionDto {
+            id: "col_1".into(),
+            name: "Users API".into(),
+            description: Some("Core users endpoints".into()),
+            folders: vec![CollectionFolderDto {
+                id: "fld_1".into(),
+                name: "Admin".into(),
+                folders: vec![CollectionFolderDto {
+                    id: "fld_2".into(),
+                    name: "Audit".into(),
+                    folders: vec![],
+                    requests: vec![CollectionRequestItemDto {
+                        id: "req_deep".into(),
+                        name: "List Logs".into(),
+                        draft: sample_draft("List Logs", "GET", "https://api.test/audit"),
+                        updated_at: 100,
+                    }],
+                    scripts: Some(ScriptConfigDto {
+                        pre_request: "console.log('audit')".into(),
+                        post_response: "".into(),
+                    }),
+                }],
+                requests: vec![CollectionRequestItemDto {
+                    id: "req_mid".into(),
+                    name: "Ban User".into(),
+                    draft: sample_draft("Ban User", "POST", "https://api.test/ban"),
+                    updated_at: 100,
+                }],
+                scripts: None,
+            }],
+            requests: vec![CollectionRequestItemDto {
+                id: "req_root".into(),
+                name: "Get Profile".into(),
+                draft: sample_draft("Get Profile", "GET", "https://api.test/me"),
+                updated_at: 100,
+            }],
+            scripts: Some(ScriptConfigDto {
+                pre_request: "pm.variables.set('a', '1')".into(),
+                post_response: "pm.test('ok', () => {})".into(),
+            }),
+            variables: Some(vec![EnvVariableDto {
+                id: "var_c1".into(),
+                key: "colVar".into(),
+                value: "hello".into(),
+                enabled: true,
+                secret: false,
+            }]),
+            created_at: 100,
+            updated_at: 100,
+        };
+
+        repo::collections::upsert_collection_tree(&mut conn, &col, 0).unwrap();
+
+        let loaded = repo::bootstrap::load_workspace(&conn).unwrap();
+        assert!(loaded.initialized);
+        assert_eq!(loaded.collections.len(), 1);
+        let c = &loaded.collections[0];
+        assert_eq!(c.name, "Users API");
+        assert_eq!(c.requests.len(), 1);
+        assert_eq!(c.folders.len(), 1);
+        assert_eq!(c.folders[0].folders.len(), 1);
+        assert_eq!(c.folders[0].folders[0].requests[0].id, "req_deep");
+        assert_eq!(c.variables.as_ref().unwrap()[0].key, "colVar");
+
+        // Deleting parent folder cascades nested folders & requests
+        repo::collections::delete_folder(&mut conn, "fld_1").unwrap();
+        let after_fld_del = repo::bootstrap::load_workspace(&conn).unwrap();
+        assert!(after_fld_del.collections[0].folders.is_empty());
+        assert_eq!(after_fld_del.collections[0].requests.len(), 1);
+
+        // Deleting collection removes its variables too
+        repo::collections::delete_collection(&mut conn, "col_1").unwrap();
+        let status = repo::maintenance::get_status(&conn, ":memory:test-crud").unwrap();
+        assert_eq!(status.counts.collections, 0);
+        assert_eq!(status.counts.variables, 0);
+        assert_eq!(status.counts.requests, 0);
+    }
+
+    #[test]
+    fn history_retention_and_pruning_work_by_timestamp_desc() {
+        let mut conn = db::open_connection(":memory:test-hist").unwrap();
+
+        for i in 1..=65_i64 {
+            let entry = HistoryEntryDto {
+                id: format!("hist_{i}"),
+                timestamp: 1_000 + i,
+                method: "GET".into(),
+                url: format!("https://example.com/{i}"),
+                resolved_url: format!("https://example.com/{i}"),
+                status: Some(200),
+                status_text: "OK".into(),
+                elapsed_ms: 10,
+                size_bytes: 128,
+                error_message: None,
+                draft: sample_draft("Req", "GET", &format!("https://example.com/{i}")),
+            };
+            repo::history::append_history(&mut conn, &entry, 55).unwrap();
+        }
+
+        let loaded = repo::bootstrap::load_workspace(&conn).unwrap();
+        assert_eq!(loaded.history.len(), 55);
+        assert_eq!(loaded.history[0].id, "hist_65");
+        assert_eq!(loaded.history[54].id, "hist_11");
+
+        // Lower limit and prune
+        let pruned = repo::history::prune_history(&mut conn, 50).unwrap();
+        assert_eq!(pruned, 5);
+        let after_prune = repo::bootstrap::load_workspace(&conn).unwrap();
+        assert_eq!(after_prune.history.len(), 50);
+        assert_eq!(after_prune.history[0].id, "hist_65");
+    }
+
+    #[test]
+    fn session_tabs_environments_backup_integrity_and_vacuum() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "rustman_sqlite_test_{}",
+            crate::types::now_millis()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("rustman.db");
+        let db_str = db_path.to_string_lossy().to_string();
+
+        let mut conn = db::open_connection(&db_str).unwrap();
+
+        // Environment + active env deletion resets activeEnvId
+        let env = EnvironmentDto {
+            id: "env_prod".into(),
+            name: "Prod".into(),
+            variables: vec![EnvVariableDto {
+                id: "v1".into(),
+                key: "token".into(),
+                value: "secret-123".into(),
+                enabled: true,
+                secret: true,
+            }],
+            updated_at: 200,
+        };
+        repo::variables::upsert_environment(&mut conn, &env, 0).unwrap();
+        repo::settings::set_setting(&conn, repo::settings::KEY_ACTIVE_ENV_ID, "\"env_prod\"")
+            .unwrap();
+
+        // Save session tabs
+        let tabs = vec![
+            PersistedSessionTabDto {
+                id: "tab_1".into(),
+                collection_id: None,
+                folder_id: None,
+                saved_request_id: None,
+                dirty: true,
+                active_request_tab: "body".into(),
+                active_response_tab: "raw".into(),
+                draft: sample_draft("Scratch", "POST", "https://api.test/items"),
+            },
+            PersistedSessionTabDto {
+                id: "tab_2".into(),
+                collection_id: None,
+                folder_id: None,
+                saved_request_id: None,
+                dirty: false,
+                active_request_tab: "params".into(),
+                active_response_tab: "pretty".into(),
+                draft: sample_draft("Ping", "GET", "https://api.test/ping"),
+            },
+        ];
+        repo::session::save_session(&mut conn, &tabs, Some("tab_2")).unwrap();
+
+        let state = repo::bootstrap::load_workspace(&conn).unwrap();
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.active_tab_id.as_deref(), Some("tab_2"));
+        assert_eq!(state.tabs[0].active_request_tab, "body");
+        assert!(state.tabs[0].dirty);
+
+        // Integrity check
+        let report = repo::maintenance::check_integrity(&conn).unwrap();
+        assert!(report.ok);
+        assert_eq!(report.foreign_key_violations, 0);
+
+        // Hot online backup
+        let backup_path = tmp_dir.join("backups/backup.db");
+        let backup_res =
+            repo::maintenance::backup_database(&conn, &backup_path.to_string_lossy()).unwrap();
+        assert!(backup_res.size_bytes > 0);
+        let backup_conn = db::open_connection(&backup_res.path).unwrap();
+        let backup_state = repo::bootstrap::load_workspace(&backup_conn).unwrap();
+        assert_eq!(backup_state.environments.len(), 1);
+        assert_eq!(backup_state.tabs.len(), 2);
+
+        // Export JSON snapshot
+        let export_path = tmp_dir.join("exports/workspace.json");
+        let export_res =
+            repo::maintenance::export_workspace_json(&conn, &export_path.to_string_lossy())
+                .unwrap();
+        assert!(export_res.size_bytes > 0);
+        let exported_text = std::fs::read_to_string(&export_res.path).unwrap();
+        let parsed: WorkspaceStateDto = serde_json::from_str(&exported_text).unwrap();
+        assert_eq!(parsed.environments[0].name, "Prod");
+
+        // Vacuum
+        let vac = repo::maintenance::vacuum_database(&conn, &db_str).unwrap();
+        assert!(vac.after_bytes > 0);
+
+        // Delete active env resets activeEnvId
+        repo::variables::delete_environment(&mut conn, "env_prod").unwrap();
+        let after_env_del = repo::bootstrap::load_workspace(&conn).unwrap();
+        assert!(after_env_del.environments.is_empty());
+        assert_eq!(after_env_del.active_env_id, None);
+
+        drop(backup_conn);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

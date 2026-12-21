@@ -323,6 +323,14 @@ export function TopBar() {
 
         <View class="w-px h-5 bg-border mx-0.5" />
 
+        <AppButton
+          testID="topbar-database-btn"
+          label="Storage"
+          variant="ghost"
+          size="xs"
+          onPress={() => ws.openDatabaseModal()}
+        />
+
         <Button
           testID="topbar-update-btn"
           accessibilityLabel="Software Updates"

@@ -227,6 +227,24 @@ export function StatusBar() {
         <Text class="text-[10px] font-mono text-muted-foreground">
           {envLabel()}
         </Text>
+        <Button
+          testID="statusbar-database-btn"
+          accessibilityLabel="Database & Storage"
+          tooltip="View SQLite storage status, backup, integrity check & history limit"
+          onPress={() => ws.openDatabaseModal()}
+          class="flex-row items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent"
+        >
+          <View
+            class={
+              ws.storageBackend() === "sqlite"
+                ? "w-1.5 h-1.5 rounded-full bg-emerald-400"
+                : "w-1.5 h-1.5 rounded-full bg-amber-400"
+            }
+          />
+          <Text class="text-[10px] font-mono text-muted-foreground">
+            {ws.storageBackend() === "sqlite" ? "SQLite" : "Storage"}
+          </Text>
+        </Button>
         <Text class="text-[10px] font-mono text-muted-foreground/70">
           Cmd+Alt+C
         </Text>

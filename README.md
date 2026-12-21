@@ -24,10 +24,12 @@ Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS eng
 - **cURL Import & Export:** Shell-aware cURL parser (`-X`, `-H`, `-d`/`--data*`/`--json`, `-F`, `-u`, `-L`, `-A`, `-b`, `-G`, `-I`, multiline continuations) and cURL generator with variable interpolation.
 
 ### Local Persistence & Organization
-- **Dual Persistence:** Saves workspace data atomically under `~/.rustman` via native `fs/promises` (`${dataDir}`) on desktop, with seamless `Storage` fallback in headless test environments.
+- **SQLite Persistent Storage (WAL):** Stores workspace data incrementally in normalized relational tables (`collections`, `folders`, `requests`, `environments`, `variables`, `history_entries`, `session_tabs`, `app_settings`) inside `~/.rustman/rustman.db` via the embedded `ext/rustman-native` Rust extension (`rusqlite` bundled), with seamless `Storage` fallback in headless environments.
+- **Session Recovery:** Automatically persists open request tabs, unsaved drafts, active sub-tabs, and the active tab selection across app restarts.
+- **Database Management & Backups:** Built-in **Storage / SQLite** dialog (accessible from the Top Bar and Status Bar) displaying table counts, DB/WAL size, configurable history retention (`200`–`5,000` entries, default `2,000`), `PRAGMA integrity_check` + foreign-key verification, hot online `.db` backups (`~/.rustman/backups/`), JSON workspace snapshots (`~/.rustman/exports/`), and `VACUUM` compaction.
 - **Collections:** Nested folders & requests CRUD (create, rename, duplicate, delete), live search filter, active request tracking, and starter API examples out of the box.
 - **Postman Collection v2.1 Import & Export:** Full recursive import (paste JSON or pick `.json` file) and export (copy to clipboard or save to `~/.rustman/exports/`).
-- **Request History:** Automatically records sent requests (status, latency, byte size, errors, up to 200 entries) with 1-click replay, individual delete, and Clear History.
+- **Request History:** Automatically records sent requests (status, latency, byte size, errors, configurable up to 5,000 entries) with 1-click replay, individual delete, and Clear History.
 - **Environments:** Multiple environments with active selector, quick variable preview popover in the Top Bar, inline variable editor, enable/disable toggles, and secret masking.
 
 ### Desktop Ergonomics

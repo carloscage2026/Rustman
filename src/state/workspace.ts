@@ -11,26 +11,43 @@ import {
   parseQueryParamsFromUrl,
 } from "../engine";
 import type { ScriptChainEntry } from "../engine";
-import { createStoreAdapter } from "../storage/adapter";
+import {
+  createDefaultWorkspaceRepository,
+  createLegacyAdapterWorkspaceRepository,
+  isWorkspaceRepository,
+  sanitizeCollectionForPersist,
+  sanitizeHistoryEntryForPersist,
+  sanitizeSessionTabForPersist,
+} from "../storage/sqliteRepo";
 import {
   exportPostmanCollectionV21,
   importPostmanCollectionV21,
 } from "../storage/postman";
 import { createSeedCollections, createSeedEnvironments } from "../storage/seed";
-import type { StoreAdapter, WorkspaceStore } from "../types/contracts";
+import type {
+  StoreAdapter,
+  WorkspaceRepository,
+  WorkspaceStore,
+} from "../types/contracts";
 import type { MigrationExecutionResult } from "../types/migration";
 import type {
   Collection,
   CollectionFolder,
   CollectionRequestItem,
   ConsoleEntry,
+  DatabaseBackendKind,
+  DatabaseBackupResult,
+  DatabaseIntegrityReport,
+  DatabaseStatus,
+  DatabaseVacuumResult,
   EnvVariable,
   Environment,
   ExportModalData,
   HistoryEntry,
   ImportModalMode,
   KeyValueRow,
-  PersistedWorkspaceSnapshot,
+  PersistedSessionTab,
+  PersistedWorkspaceState,
   PromptModalData,
   RequestDraft,
   RequestExecutionError,
@@ -44,6 +61,7 @@ import type {
   ToastMessage,
 } from "../types/models";
 import {
+  DEFAULT_HISTORY_LIMIT,
   cloneRequestDraft,
   createBlankRequestDraft,
   createDefaultScripts,
@@ -54,16 +72,18 @@ import {
 
 export const WORKSPACE_STORAGE_KEY = "workspace";
 export const WORKSPACE_SNAPSHOT_VERSION = 2;
-export const MAX_HISTORY_ENTRIES = 200;
+export const MAX_HISTORY_ENTRIES = DEFAULT_HISTORY_LIMIT;
 export const MAX_CONSOLE_ENTRIES = 500;
 
 export interface WorkspaceStoreOptions {
-  /** Debounce delay in ms before writing persisted workspace state (default: 200). */
+  /** Debounce delay in ms before persisting open session tabs (default: 250). */
   saveDebounceMs?: number;
   /** Toast auto-dismiss duration in ms (default: 3200). */
   toastDurationMs?: number;
   /** Skip async hydration on startup (defaults to false). */
   skipHydration?: boolean;
+  /** Initial history retention limit before hydration (default: 2000). */
+  defaultHistoryLimit?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -497,50 +517,164 @@ function duplicateRequestInCollection(
   return { collection: col, duplicated: null };
 }
 
+function findFolderLocationInTree(
+  folders: CollectionFolder[],
+  targetFolderId: string,
+  parentFolderId: string | null,
+): {
+  parentFolderId: string | null;
+  folder: CollectionFolder;
+  sortOrder: number;
+} | null {
+  for (let i = 0; i < folders.length; i++) {
+    const f = folders[i];
+    if (f.id === targetFolderId) {
+      return { parentFolderId, folder: f, sortOrder: i };
+    }
+    const nested = findFolderLocationInTree(f.folders, targetFolderId, f.id);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function findRequestLocationInFolders(
+  folders: CollectionFolder[],
+  targetRequestId: string,
+): {
+  folderId: string;
+  item: CollectionRequestItem;
+  sortOrder: number;
+  siblings: CollectionRequestItem[];
+} | null {
+  for (const f of folders) {
+    const idx = f.requests.findIndex((r) => r.id === targetRequestId);
+    if (idx >= 0) {
+      return {
+        folderId: f.id,
+        item: f.requests[idx],
+        sortOrder: idx,
+        siblings: f.requests,
+      };
+    }
+    const nested = findRequestLocationInFolders(f.folders, targetRequestId);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function findRequestLocationInCollection(
+  col: Collection,
+  targetRequestId: string,
+): {
+  folderId: string | null;
+  item: CollectionRequestItem;
+  sortOrder: number;
+  siblings: CollectionRequestItem[];
+} | null {
+  const rootIdx = col.requests.findIndex((r) => r.id === targetRequestId);
+  if (rootIdx >= 0) {
+    return {
+      folderId: null,
+      item: col.requests[rootIdx],
+      sortOrder: rootIdx,
+      siblings: col.requests,
+    };
+  }
+  return findRequestLocationInFolders(col.folders, targetRequestId);
+}
+
+function hasRequestIdInCollection(col: Collection, requestId: string): boolean {
+  return findRequestLocationInCollection(col, requestId) !== null;
+}
+
+function clampHistoryLimit(limit: number): number {
+  if (!Number.isFinite(limit)) return DEFAULT_HISTORY_LIMIT;
+  return Math.max(50, Math.min(10000, Math.round(limit)));
+}
+
+const VALID_REQUEST_SUB_TABS: ReadonlySet<string> = new Set([
+  "params",
+  "auth",
+  "headers",
+  "cookies",
+  "body",
+  "scripts",
+  "settings",
+]);
+const VALID_RESPONSE_SUB_TABS: ReadonlySet<string> = new Set([
+  "pretty",
+  "raw",
+  "headers",
+  "cookies",
+  "tests",
+]);
+const VALID_SIDEBAR_SECTIONS: ReadonlySet<string> = new Set([
+  "collections",
+  "history",
+  "environments",
+]);
+
+function normalizeSessionTab(
+  raw: PersistedSessionTab,
+  collections: Collection[],
+): RequestTab {
+  let collectionId =
+    typeof raw.collectionId === "string" && raw.collectionId
+      ? raw.collectionId
+      : null;
+  let folderId =
+    typeof raw.folderId === "string" && raw.folderId ? raw.folderId : null;
+  let savedRequestId =
+    typeof raw.savedRequestId === "string" && raw.savedRequestId
+      ? raw.savedRequestId
+      : null;
+
+  if (collectionId) {
+    const col = collections.find((c) => c.id === collectionId) ?? null;
+    if (!col) {
+      collectionId = null;
+      folderId = null;
+      savedRequestId = null;
+    } else {
+      if (folderId && !hasFolderId(col.folders, folderId)) {
+        folderId = null;
+      }
+      if (savedRequestId && !hasRequestIdInCollection(col, savedRequestId)) {
+        savedRequestId = null;
+        folderId = null;
+        collectionId = null;
+      }
+    }
+  } else {
+    folderId = null;
+    savedRequestId = null;
+  }
+
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : createId("tab"),
+    collectionId,
+    folderId,
+    savedRequestId,
+    dirty: Boolean(raw.dirty),
+    draft: normalizeDraft(raw.draft),
+    activeRequestTab: VALID_REQUEST_SUB_TABS.has(raw.activeRequestTab)
+      ? raw.activeRequestTab
+      : "params",
+    activeResponseTab: VALID_RESPONSE_SUB_TABS.has(raw.activeResponseTab)
+      ? raw.activeResponseTab
+      : "pretty",
+    loading: false,
+    loadingStartedAt: null,
+    response: null,
+    error: null,
+    testResults: [],
+    scriptErrors: [],
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Persistence Sanitization & Normalization
 // ---------------------------------------------------------------------------
-
-function sanitizeFolderForPersist(folder: CollectionFolder): CollectionFolder {
-  return {
-    id: folder.id,
-    name: folder.name,
-    folders: folder.folders.map(sanitizeFolderForPersist),
-    requests: folder.requests.map((r) => ({
-      id: r.id,
-      name: r.name,
-      draft: cloneRequestDraft(r.draft, true),
-      updatedAt: r.updatedAt,
-    })),
-    scripts: ensureScripts(folder.scripts),
-  };
-}
-
-function sanitizeCollectionForPersist(col: Collection): Collection {
-  return {
-    id: col.id,
-    name: col.name,
-    ...(col.description ? { description: col.description } : {}),
-    folders: col.folders.map(sanitizeFolderForPersist),
-    requests: col.requests.map((r) => ({
-      id: r.id,
-      name: r.name,
-      draft: cloneRequestDraft(r.draft, true),
-      updatedAt: r.updatedAt,
-    })),
-    scripts: ensureScripts(col.scripts),
-    variables: (col.variables ?? []).map((v) => ({ ...v })),
-    createdAt: col.createdAt,
-    updatedAt: col.updatedAt,
-  };
-}
-
-function sanitizeHistoryEntryForPersist(entry: HistoryEntry): HistoryEntry {
-  return {
-    ...entry,
-    draft: cloneRequestDraft(entry.draft, true),
-  };
-}
 
 function normalizeDraft(raw: Partial<RequestDraft> | undefined): RequestDraft {
   return createBlankRequestDraft(raw);
@@ -644,55 +778,6 @@ function normalizeEnvironment(raw: Environment): Environment {
   };
 }
 
-async function loadPersistedSnapshot(
-  adapter: StoreAdapter,
-): Promise<PersistedWorkspaceSnapshot | null> {
-  const snap = await adapter.readJson<Partial<PersistedWorkspaceSnapshot>>(
-    WORKSPACE_STORAGE_KEY,
-  );
-  if (snap && typeof snap === "object") {
-    const hasKnownField =
-      Array.isArray(snap.collections) ||
-      Array.isArray(snap.history) ||
-      Array.isArray(snap.environments) ||
-      Array.isArray(snap.globals) ||
-      snap.activeEnvId !== undefined;
-    if (hasKnownField) {
-      return {
-        version:
-          typeof snap.version === "number"
-            ? snap.version
-            : WORKSPACE_SNAPSHOT_VERSION,
-        collections: Array.isArray(snap.collections) ? snap.collections : [],
-        history: Array.isArray(snap.history) ? snap.history : [],
-        environments: Array.isArray(snap.environments) ? snap.environments : [],
-        activeEnvId:
-          typeof snap.activeEnvId === "string" ? snap.activeEnvId : null,
-        globals: Array.isArray(snap.globals) ? snap.globals : [],
-      };
-    }
-  }
-
-  // Fallback compatibility if split keys exist from an earlier schema
-  const [cols, hist, envs] = await Promise.all([
-    adapter.readJson<Collection[]>("collections"),
-    adapter.readJson<HistoryEntry[]>("history"),
-    adapter.readJson<Environment[]>("environments"),
-  ]);
-  if (Array.isArray(cols) || Array.isArray(hist) || Array.isArray(envs)) {
-    return {
-      version: WORKSPACE_SNAPSHOT_VERSION,
-      collections: Array.isArray(cols) ? cols : [],
-      history: Array.isArray(hist) ? hist : [],
-      environments: Array.isArray(envs) ? envs : [],
-      activeEnvId:
-        Array.isArray(envs) && envs.length > 0 ? envs[0].id : null,
-    };
-  }
-
-  return null;
-}
-
 function errorStatusLabel(error: RequestExecutionError): string {
   switch (error.kind) {
     case "timeout":
@@ -714,18 +799,23 @@ function errorStatusLabel(error: RequestExecutionError): string {
 
 /**
  * Creates the reactive `WorkspaceStore` with:
- * - Startup hydration from `StoreAdapter` (preserving first-launch seed data
- *   when no persisted state exists, and honoring empty saved collections)
- * - Debounced auto-save for all persistent mutations
+ * - Normalized incremental SQLite persistence (with `StoreAdapter` fallback)
+ * - Startup hydration of collections, environments, globals, history, and open session tabs
+ * - Debounced session-tab persistence & configurable history retention
  * - Full recursive folder & request CRUD with linked tab synchronization
- * - History recording (success + error entries) capped at 200 items
- * - Multi-tab management, URL <-> Params sync, cURL & Postman v2.1 import/export
+ * - Database status, integrity check, online hot backup, JSON export, and VACUUM
  */
 export function createWorkspaceStore(
-  adapter: StoreAdapter = createStoreAdapter(),
+  persistence?: WorkspaceRepository | StoreAdapter,
   options?: WorkspaceStoreOptions,
 ): WorkspaceStore {
-  const saveDebounceMs = Math.max(0, options?.saveDebounceMs ?? 200);
+  const repo: WorkspaceRepository = persistence
+    ? isWorkspaceRepository(persistence)
+      ? persistence
+      : createLegacyAdapterWorkspaceRepository(persistence)
+    : createDefaultWorkspaceRepository();
+
+  const saveDebounceMs = Math.max(0, options?.saveDebounceMs ?? 250);
   const toastDurationMs = Math.max(100, options?.toastDurationMs ?? 3200);
 
   const seedCols = createSeedCollections();
@@ -733,6 +823,9 @@ export function createWorkspaceStore(
   const initialTab = createInitialTabFromCollections(seedCols);
 
   const ready = signal(Boolean(options?.skipHydration));
+  const historyLimit = signal<number>(
+    clampHistoryLimit(options?.defaultHistoryLimit ?? DEFAULT_HISTORY_LIMIT),
+  );
   const collections = signal<Collection[]>(seedCols);
   const history = signal<HistoryEntry[]>([]);
   const environments = signal<Environment[]>(seedEnvs);
@@ -751,6 +844,7 @@ export function createWorkspaceStore(
   const importModalOpen = signal(false);
   const importModalMode = signal<ImportModalMode>("curl");
   const migrationWizardOpen = signal(false);
+  const databaseModalOpen = signal(false);
   const saveModalOpen = signal(false);
   const exportModalData = signal<ExportModalData | null>(null);
   const promptModalData = signal<PromptModalData | null>(null);
@@ -758,8 +852,10 @@ export function createWorkspaceStore(
 
   const controllers = new Map<string, AbortController>();
   const requestSeqByTab = new Map<string, number>();
+  const pendingPersistOps = new Set<Promise<void>>();
   let toastTimer: number | undefined;
-  let saveTimer: number | undefined;
+  let sessionSaveTimer: number | undefined;
+  let sessionDirty = false;
   let hasUserMutations = false;
 
   const activeEnvironment = computed<Environment | null>(() => {
@@ -831,40 +927,76 @@ export function createWorkspaceStore(
     }, toastDurationMs);
   }
 
-  function buildSnapshot(): PersistedWorkspaceSnapshot {
+  function buildWorkspaceState(initialized: boolean): PersistedWorkspaceState {
+    const limit = historyLimit();
     return {
-      version: WORKSPACE_SNAPSHOT_VERSION,
+      initialized,
       collections: collections().map(sanitizeCollectionForPersist),
-      history: history()
-        .slice(0, MAX_HISTORY_ENTRIES)
-        .map(sanitizeHistoryEntryForPersist),
+      history: history().slice(0, limit).map(sanitizeHistoryEntryForPersist),
       environments: environments().map((e) => ({
         ...e,
         variables: e.variables.map((v) => ({ ...v })),
       })),
       activeEnvId: activeEnvId(),
       globals: globals().map((v) => ({ ...v })),
+      tabs: tabs().map(sanitizeSessionTabForPersist),
+      activeTabId: activeTabId(),
+      sidebarSection: sidebarSection(),
+      responseWordWrap: responseWordWrap(),
+      historyLimit: limit,
     };
   }
 
-  async function persistNow(): Promise<void> {
-    try {
-      await adapter.writeJson(WORKSPACE_STORAGE_KEY, buildSnapshot());
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      showToast(`Failed to persist workspace: ${msg}`, "error");
-    }
+  function trackPersist(promise: Promise<unknown>): Promise<void> {
+    const wrapped = promise.then(
+      () => undefined,
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(`Failed to persist workspace: ${msg}`, "error");
+      },
+    );
+    pendingPersistOps.add(wrapped);
+    void wrapped.finally(() => {
+      pendingPersistOps.delete(wrapped);
+    });
+    return wrapped;
   }
 
-  function scheduleSave(): void {
+  function runPersist(task: () => Promise<unknown>): void {
     hasUserMutations = true;
-    if (saveTimer !== undefined) {
-      clearTimeout(saveTimer);
+    void trackPersist(task());
+  }
+
+  function persistSessionNow(): Promise<void> {
+    sessionDirty = false;
+    const sanitizedTabs = tabs().map(sanitizeSessionTabForPersist);
+    const currentActiveTab = activeTabId();
+    return trackPersist(repo.saveSession(sanitizedTabs, currentActiveTab));
+  }
+
+  function scheduleSessionSave(): void {
+    hasUserMutations = true;
+    sessionDirty = true;
+    if (sessionSaveTimer !== undefined) {
+      clearTimeout(sessionSaveTimer);
     }
-    saveTimer = setTimeout(() => {
-      saveTimer = undefined;
-      void persistNow();
+    sessionSaveTimer = setTimeout(() => {
+      sessionSaveTimer = undefined;
+      void persistSessionNow();
     }, saveDebounceMs);
+  }
+
+  async function flushPersistence(): Promise<void> {
+    if (sessionSaveTimer !== undefined) {
+      clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = undefined;
+    }
+    if (sessionDirty) {
+      await persistSessionNow();
+    }
+    while (pendingPersistOps.size > 0) {
+      await Promise.all(Array.from(pendingPersistOps));
+    }
   }
 
   function updateTabById(
@@ -883,21 +1015,28 @@ export function createWorkspaceStore(
       dirty: true,
       draft: updater(tab.draft),
     }));
+    scheduleSessionSave();
   }
 
   function prependHistoryEntry(entry: HistoryEntry): void {
-    history.update((prev) => [entry, ...prev].slice(0, MAX_HISTORY_ENTRIES));
-    scheduleSave();
+    const limit = historyLimit();
+    history.update((prev) => [entry, ...prev].slice(0, limit));
+    runPersist(() => repo.appendHistory(entry, limit));
   }
 
   async function hydrateFromStorage(): Promise<void> {
     try {
-      const loaded = await loadPersistedSnapshot(adapter);
-      if (loaded && !hasUserMutations) {
+      const loaded = await repo.loadWorkspace();
+      if (loaded && loaded.initialized && !hasUserMutations) {
         batch(() => {
+          const limit = clampHistoryLimit(
+            typeof loaded.historyLimit === "number" && loaded.historyLimit > 0
+              ? loaded.historyLimit
+              : historyLimit(),
+          );
           const sanitizedCols = loaded.collections.map(normalizeCollection);
           const sanitizedHist = loaded.history
-            .slice(0, MAX_HISTORY_ENTRIES)
+            .slice(0, limit)
             .map(normalizeHistoryEntry);
           const sanitizedEnvs = loaded.environments.map(normalizeEnvironment);
           const validActiveEnvId =
@@ -906,27 +1045,51 @@ export function createWorkspaceStore(
               ? loaded.activeEnvId
               : null;
 
+          historyLimit.set(limit);
           collections.set(sanitizedCols);
           history.set(sanitizedHist);
           environments.set(sanitizedEnvs);
           activeEnvId.set(validActiveEnvId);
           globals.set(normalizeEnvVarList(loaded.globals));
+          if (VALID_SIDEBAR_SECTIONS.has(loaded.sidebarSection)) {
+            sidebarSection.set(loaded.sidebarSection);
+          }
+          if (typeof loaded.responseWordWrap === "boolean") {
+            responseWordWrap.set(loaded.responseWordWrap);
+          }
 
-          // If the initial seed tab has not been touched, load the first persisted request
+          // Restore saved session tabs if present; otherwise open first saved request
           const currentTabs = tabs();
-          if (
+          const initialUntouched =
             currentTabs.length === 1 &&
             currentTabs[0].id === initialTab.id &&
             !currentTabs[0].dirty &&
             !currentTabs[0].loading &&
             !currentTabs[0].response &&
-            !currentTabs[0].error
-          ) {
-            const hydratedTab = createInitialTabFromCollections(sanitizedCols);
-            tabs.set([hydratedTab]);
-            activeTabId.set(hydratedTab.id);
+            !currentTabs[0].error;
+
+          if (initialUntouched) {
+            if (Array.isArray(loaded.tabs) && loaded.tabs.length > 0) {
+              const restoredTabs = loaded.tabs.map((t) =>
+                normalizeSessionTab(t, sanitizedCols),
+              );
+              const restoredActive =
+                loaded.activeTabId &&
+                restoredTabs.some((t) => t.id === loaded.activeTabId)
+                  ? loaded.activeTabId
+                  : restoredTabs[0].id;
+              tabs.set(restoredTabs);
+              activeTabId.set(restoredActive);
+            } else {
+              const hydratedTab = createInitialTabFromCollections(sanitizedCols);
+              tabs.set([hydratedTab]);
+              activeTabId.set(hydratedTab.id);
+            }
           }
         });
+      } else if ((!loaded || !loaded.initialized) && !hasUserMutations) {
+        // Fresh database: persist initial starter seed once so subsequent launches hydrate cleanly
+        void trackPersist(repo.seedWorkspace(buildWorkspaceState(true)));
       }
     } catch {
       // Keep starter seed defaults when storage cannot be read
@@ -941,6 +1104,8 @@ export function createWorkspaceStore(
 
   const store: WorkspaceStore = {
     ready,
+    storageBackend: () => repo.backendName(),
+    historyLimit,
     collections,
     history,
     environments,
@@ -962,6 +1127,7 @@ export function createWorkspaceStore(
     importModalOpen,
     importModalMode,
     migrationWizardOpen,
+    databaseModalOpen,
     saveModalOpen,
     exportModalData,
     promptModalData,
@@ -978,15 +1144,20 @@ export function createWorkspaceStore(
         activeTabId.set(t.id);
         scopeInspector.set(null);
       });
+      scheduleSessionSave();
       return t.id;
     },
 
     selectTab(tabId: string): void {
       if (tabs().some((t) => t.id === tabId)) {
+        const changed = activeTabId() !== tabId;
         batch(() => {
           activeTabId.set(tabId);
           scopeInspector.set(null);
         });
+        if (changed) {
+          scheduleSessionSave();
+        }
       }
     },
 
@@ -1006,6 +1177,7 @@ export function createWorkspaceStore(
           tabs.set([fresh]);
           activeTabId.set(fresh.id);
         });
+        scheduleSessionSave();
         return;
       }
 
@@ -1020,6 +1192,7 @@ export function createWorkspaceStore(
           activeTabId.set(fallback.id);
         }
       });
+      scheduleSessionSave();
     },
 
     duplicateTab(tabId: string): string {
@@ -1036,6 +1209,7 @@ export function createWorkspaceStore(
         tabs.update((list) => [...list, dup]);
         activeTabId.set(dup.id);
       });
+      scheduleSessionSave();
       return dup.id;
     },
 
@@ -1059,14 +1233,18 @@ export function createWorkspaceStore(
 
     setActiveRequestSubTab(sub: RequestSubTab): void {
       updateTabById(activeTab().id, (t) => ({ ...t, activeRequestTab: sub }));
+      scheduleSessionSave();
     },
 
     setActiveResponseSubTab(sub: ResponseSubTab): void {
       updateTabById(activeTab().id, (t) => ({ ...t, activeResponseTab: sub }));
+      scheduleSessionSave();
     },
 
     toggleResponseWordWrap(): void {
       responseWordWrap.update((v) => !v);
+      const next = responseWordWrap();
+      runPersist(() => repo.setSetting("workspace.responseWordWrap", next));
     },
 
     // -----------------------------------------------------------------------
@@ -1253,13 +1431,15 @@ export function createWorkspaceStore(
 
       const tabStillOpen = tabs().some((t) => t.id === tabId);
       const { httpResult, testResults, scriptErrors, mutations } = execOut;
-      let mutatedAnyVars = false;
+      let mutatedGlobals = false;
+      let mutatedCollectionVars = false;
+      let mutatedEnvVars = false;
 
       batch(() => {
         // Persist variable mutations back to their respective scopes
         if (hasScopeMutations(mutations.globals)) {
           globals.update((curr) => applyScopeMutations(curr, mutations.globals));
-          mutatedAnyVars = true;
+          mutatedGlobals = true;
         }
         if (targetCollectionId && hasScopeMutations(mutations.collection)) {
           collections.update((list) =>
@@ -1273,7 +1453,7 @@ export function createWorkspaceStore(
                 : c,
             ),
           );
-          mutatedAnyVars = true;
+          mutatedCollectionVars = true;
         }
         if (targetEnvId && hasScopeMutations(mutations.environment)) {
           environments.update((list) =>
@@ -1287,7 +1467,7 @@ export function createWorkspaceStore(
                 : e,
             ),
           );
-          mutatedAnyVars = true;
+          mutatedEnvVars = true;
         }
 
         if (httpResult.ok) {
@@ -1343,8 +1523,27 @@ export function createWorkspaceStore(
         }
       });
 
-      if (mutatedAnyVars) {
-        scheduleSave();
+      if (mutatedGlobals) {
+        const snapshot = globals().map((v) => ({ ...v }));
+        runPersist(() => repo.replaceVariables("global", "", snapshot));
+      }
+      if (mutatedCollectionVars && targetCollectionId) {
+        const updatedCol = collections().find((c) => c.id === targetCollectionId);
+        if (updatedCol) {
+          const snapshot = (updatedCol.variables ?? []).map((v) => ({ ...v }));
+          runPersist(() =>
+            repo.replaceVariables("collection", targetCollectionId, snapshot),
+          );
+        }
+      }
+      if (mutatedEnvVars && targetEnvId) {
+        const updatedEnv = environments().find((e) => e.id === targetEnvId);
+        if (updatedEnv) {
+          const snapshot = updatedEnv.variables.map((v) => ({ ...v }));
+          runPersist(() =>
+            repo.replaceVariables("environment", targetEnvId, snapshot),
+          );
+        }
       }
     },
 
@@ -1372,23 +1571,30 @@ export function createWorkspaceStore(
         createdAt: now,
         updatedAt: now,
       };
+      const sortOrder = collections().length;
       collections.update((list) => [...list, col]);
-      scheduleSave();
+      runPersist(() => repo.upsertCollection(col, sortOrder));
       return col;
     },
 
     renameCollection(collectionId: string, name: string): void {
       const trimmed = name.trim();
       if (!trimmed) return;
-      let changed = false;
+      let changedIdx = -1;
+      let updatedCol: Collection | null = null;
       collections.update((list) =>
-        list.map((c) => {
+        list.map((c, idx) => {
           if (c.id !== collectionId) return c;
-          changed = true;
-          return { ...c, name: trimmed, updatedAt: Date.now() };
+          changedIdx = idx;
+          updatedCol = { ...c, name: trimmed, updatedAt: Date.now() };
+          return updatedCol;
         }),
       );
-      if (changed) scheduleSave();
+      if (updatedCol && changedIdx >= 0) {
+        const colToSave = updatedCol;
+        const order = changedIdx;
+        runPersist(() => repo.upsertCollection(colToSave, order));
+      }
     },
 
     deleteCollection(collectionId: string): void {
@@ -1412,7 +1618,8 @@ export function createWorkspaceStore(
           ),
         );
       });
-      scheduleSave();
+      runPersist(() => repo.deleteCollection(collectionId));
+      scheduleSessionSave();
     },
 
     createFolder(
@@ -1459,7 +1666,18 @@ export function createWorkspaceStore(
       );
 
       if (!inserted) return null;
-      scheduleSave();
+      const updatedCol = collections().find((c) => c.id === collectionId);
+      const loc = updatedCol
+        ? findFolderLocationInTree(updatedCol.folders, folder.id, null)
+        : null;
+      runPersist(() =>
+        repo.upsertFolder(
+          collectionId,
+          parentFolderId,
+          folder,
+          loc?.sortOrder ?? 0,
+        ),
+      );
       return folder;
     },
 
@@ -1476,7 +1694,22 @@ export function createWorkspaceStore(
           return { ...c, folders: res.folders, updatedAt: Date.now() };
         }),
       );
-      if (updated) scheduleSave();
+      if (updated) {
+        const updatedCol = collections().find((c) => c.id === collectionId);
+        const loc = updatedCol
+          ? findFolderLocationInTree(updatedCol.folders, folderId, null)
+          : null;
+        if (loc) {
+          runPersist(() =>
+            repo.upsertFolder(
+              collectionId,
+              loc.parentFolderId,
+              loc.folder,
+              loc.sortOrder,
+            ),
+          );
+        }
+      }
     },
 
     deleteFolder(collectionId: string, folderId: string): void {
@@ -1529,7 +1762,10 @@ export function createWorkspaceStore(
         }
       });
 
-      if (deleted) scheduleSave();
+      if (deleted) {
+        runPersist(() => repo.deleteFolder(folderId));
+        scheduleSessionSave();
+      }
     },
 
     addRequestToCollection(
@@ -1576,7 +1812,18 @@ export function createWorkspaceStore(
       );
 
       if (!inserted) return null;
-      scheduleSave();
+      const updatedCol = collections().find((c) => c.id === collectionId);
+      const loc = updatedCol
+        ? findRequestLocationInCollection(updatedCol, item.id)
+        : null;
+      runPersist(() =>
+        repo.upsertRequest(
+          collectionId,
+          folderId,
+          item,
+          loc?.sortOrder ?? 0,
+        ),
+      );
       return item;
     },
 
@@ -1613,6 +1860,7 @@ export function createWorkspaceStore(
         }));
         saveModalOpen.set(false);
       });
+      scheduleSessionSave();
       showToast(`Saved "${item.name}"`, "success");
     },
 
@@ -1660,6 +1908,7 @@ export function createWorkspaceStore(
           }));
           saveModalOpen.set(true);
         });
+        scheduleSessionSave();
         return;
       }
 
@@ -1668,7 +1917,21 @@ export function createWorkspaceStore(
         dirty: false,
         draft: { ...t.draft, name: nextName },
       }));
-      scheduleSave();
+      const updatedCol = collections().find((c) => c.id === targetCollectionId);
+      const loc = updatedCol
+        ? findRequestLocationInCollection(updatedCol, targetRequestId)
+        : null;
+      if (loc) {
+        runPersist(() =>
+          repo.upsertRequest(
+            targetCollectionId,
+            loc.folderId,
+            loc.item,
+            loc.sortOrder,
+          ),
+        );
+      }
+      scheduleSessionSave();
       showToast(`Saved "${nextName}"`, "success");
     },
 
@@ -1710,7 +1973,23 @@ export function createWorkspaceStore(
         }
       });
 
-      if (updated) scheduleSave();
+      if (updated) {
+        const updatedCol = collections().find((c) => c.id === collectionId);
+        const loc = updatedCol
+          ? findRequestLocationInCollection(updatedCol, requestId)
+          : null;
+        if (loc) {
+          runPersist(() =>
+            repo.upsertRequest(
+              collectionId,
+              loc.folderId,
+              loc.item,
+              loc.sortOrder,
+            ),
+          );
+        }
+        scheduleSessionSave();
+      }
     },
 
     deleteCollectionRequest(collectionId: string, requestId: string): void {
@@ -1742,23 +2021,43 @@ export function createWorkspaceStore(
           );
         }
       });
-      if (deleted) scheduleSave();
+      if (deleted) {
+        runPersist(() => repo.deleteRequest(requestId));
+        scheduleSessionSave();
+      }
     },
 
     duplicateCollectionRequest(collectionId: string, requestId: string): void {
-      let duplicated = false;
+      let duplicatedItem: CollectionRequestItem | null = null;
       collections.update((list) =>
         list.map((c) => {
           if (c.id !== collectionId) return c;
           const res = duplicateRequestInCollection(c, requestId);
           if (res.duplicated) {
-            duplicated = true;
+            duplicatedItem = res.duplicated;
             return res.collection;
           }
           return c;
         }),
       );
-      if (duplicated) scheduleSave();
+      if (duplicatedItem) {
+        const targetId = (duplicatedItem as CollectionRequestItem).id;
+        const updatedCol = collections().find((c) => c.id === collectionId);
+        const loc = updatedCol
+          ? findRequestLocationInCollection(updatedCol, targetId)
+          : null;
+        if (loc) {
+          // Persist duplicated request and re-sync sibling sort orders in list
+          const folderId = loc.folderId;
+          const siblings = loc.siblings;
+          const startIdx = loc.sortOrder;
+          runPersist(async () => {
+            for (let i = startIdx; i < siblings.length; i++) {
+              await repo.upsertRequest(collectionId, folderId, siblings[i], i);
+            }
+          });
+        }
+      }
     },
 
     openCollectionRequest(
@@ -1768,10 +2067,12 @@ export function createWorkspaceStore(
     ): void {
       const existing = tabs().find((t) => t.savedRequestId === item.id);
       if (existing) {
+        const changed = activeTabId() !== existing.id;
         batch(() => {
           activeTabId.set(existing.id);
           scopeInspector.set(null);
         });
+        if (changed) scheduleSessionSave();
         return;
       }
       const next = createRequestTab(cloneRequestDraft(item.draft), {
@@ -1784,6 +2085,7 @@ export function createWorkspaceStore(
         activeTabId.set(next.id);
         scopeInspector.set(null);
       });
+      scheduleSessionSave();
     },
 
     // -----------------------------------------------------------------------
@@ -1794,8 +2096,9 @@ export function createWorkspaceStore(
       try {
         const { collection, requestCount } =
           importPostmanCollectionV21(jsonText);
+        const sortOrder = collections().length;
         collections.update((list) => [...list, collection]);
-        scheduleSave();
+        runPersist(() => repo.upsertCollectionTree(collection, sortOrder));
         showToast(
           `Imported "${collection.name}" (${requestCount} ${requestCount === 1 ? "request" : "requests"})`,
           "success",
@@ -1850,14 +2153,24 @@ export function createWorkspaceStore(
       const prevLen = history().length;
       history.update((list) => list.filter((h) => h.id !== entryId));
       if (history().length !== prevLen) {
-        scheduleSave();
+        runPersist(() => repo.deleteHistory(entryId));
       }
     },
 
     clearHistory(): void {
       if (history().length === 0) return;
       history.set([]);
-      scheduleSave();
+      runPersist(() => repo.clearHistory());
+    },
+
+    async setHistoryLimit(limit: number): Promise<number> {
+      const clamped = clampHistoryLimit(limit);
+      historyLimit.set(clamped);
+      history.update((prev) => prev.slice(0, clamped));
+      hasUserMutations = true;
+      await trackPersist(repo.setSetting("workspace.historyLimit", clamped));
+      const removed = await repo.pruneHistory(clamped);
+      return removed;
     },
 
     // -----------------------------------------------------------------------
@@ -1871,7 +2184,7 @@ export function createWorkspaceStore(
           : null;
       if (activeEnvId() === nextId) return;
       activeEnvId.set(nextId);
-      scheduleSave();
+      runPersist(() => repo.setSetting("workspace.activeEnvId", nextId));
     },
 
     createEnvironment(name: string): Environment {
@@ -1881,23 +2194,30 @@ export function createWorkspaceStore(
         variables: [],
         updatedAt: Date.now(),
       };
+      const sortOrder = environments().length;
       environments.update((list) => [...list, env]);
-      scheduleSave();
+      runPersist(() => repo.upsertEnvironment(env, sortOrder));
       return env;
     },
 
     renameEnvironment(envId: string, name: string): void {
       const trimmed = name.trim();
       if (!trimmed) return;
-      let updated = false;
+      let changedIdx = -1;
+      let updatedEnv: Environment | null = null;
       environments.update((list) =>
-        list.map((e) => {
+        list.map((e, idx) => {
           if (e.id !== envId) return e;
-          updated = true;
-          return { ...e, name: trimmed, updatedAt: Date.now() };
+          changedIdx = idx;
+          updatedEnv = { ...e, name: trimmed, updatedAt: Date.now() };
+          return updatedEnv;
         }),
       );
-      if (updated) scheduleSave();
+      if (updatedEnv && changedIdx >= 0) {
+        const envToSave = updatedEnv;
+        const order = changedIdx;
+        runPersist(() => repo.upsertEnvironment(envToSave, order));
+      }
     },
 
     deleteEnvironment(envId: string): void {
@@ -1909,7 +2229,7 @@ export function createWorkspaceStore(
           activeEnvId.set(null);
         }
       });
-      scheduleSave();
+      runPersist(() => repo.deleteEnvironment(envId));
     },
 
     setEnvironmentVariables(envId: string, variables: EnvVariable[]): void {
@@ -1922,12 +2242,17 @@ export function createWorkspaceStore(
           return { ...e, variables: clonedVars, updatedAt: Date.now() };
         }),
       );
-      if (updated) scheduleSave();
+      if (updated) {
+        runPersist(() =>
+          repo.replaceVariables("environment", envId, clonedVars),
+        );
+      }
     },
 
     setGlobalVariables(variables: EnvVariable[]): void {
-      globals.set(variables.map((v) => ({ ...v })));
-      scheduleSave();
+      const cloned = variables.map((v) => ({ ...v }));
+      globals.set(cloned);
+      runPersist(() => repo.replaceVariables("global", "", cloned));
     },
 
     // -----------------------------------------------------------------------
@@ -1935,16 +2260,22 @@ export function createWorkspaceStore(
     // -----------------------------------------------------------------------
 
     updateCollectionScripts(collectionId: string, scripts: ScriptConfig): void {
-      let updated = false;
+      let changedIdx = -1;
+      let updatedCol: Collection | null = null;
       const safe = ensureScripts(scripts);
       collections.update((list) =>
-        list.map((c) => {
+        list.map((c, idx) => {
           if (c.id !== collectionId) return c;
-          updated = true;
-          return { ...c, scripts: safe, updatedAt: Date.now() };
+          changedIdx = idx;
+          updatedCol = { ...c, scripts: safe, updatedAt: Date.now() };
+          return updatedCol;
         }),
       );
-      if (updated) scheduleSave();
+      if (updatedCol && changedIdx >= 0) {
+        const colToSave = updatedCol;
+        const order = changedIdx;
+        runPersist(() => repo.upsertCollection(colToSave, order));
+      }
     },
 
     setCollectionVariables(
@@ -1960,7 +2291,11 @@ export function createWorkspaceStore(
           return { ...c, variables: clonedVars, updatedAt: Date.now() };
         }),
       );
-      if (updated) scheduleSave();
+      if (updated) {
+        runPersist(() =>
+          repo.replaceVariables("collection", collectionId, clonedVars),
+        );
+      }
     },
 
     updateFolderScripts(
@@ -1982,7 +2317,22 @@ export function createWorkspaceStore(
           return { ...c, folders: res.folders, updatedAt: Date.now() };
         }),
       );
-      if (updated) scheduleSave();
+      if (updated) {
+        const updatedCol = collections().find((c) => c.id === collectionId);
+        const loc = updatedCol
+          ? findFolderLocationInTree(updatedCol.folders, folderId, null)
+          : null;
+        if (loc) {
+          runPersist(() =>
+            repo.upsertFolder(
+              collectionId,
+              loc.parentFolderId,
+              loc.folder,
+              loc.sortOrder,
+            ),
+          );
+        }
+      }
     },
 
     openScopeInspector(target: ScopeInspectorTarget): void {
@@ -2021,11 +2371,13 @@ export function createWorkspaceStore(
     clearConsole,
 
     // -----------------------------------------------------------------------
-    // Sidebar / Modal / Toast / Data File Export actions
+    // Sidebar / Modal / Toast / Database Maintenance actions
     // -----------------------------------------------------------------------
 
     setSidebarSection(section: SidebarSection): void {
+      if (sidebarSection() === section) return;
       sidebarSection.set(section);
+      runPersist(() => repo.setSetting("workspace.sidebarSection", section));
     },
 
     setSidebarSearch(query: string): void {
@@ -2050,11 +2402,12 @@ export function createWorkspaceStore(
     },
 
     applyMigrationResult(result: MigrationExecutionResult): void {
+      const limit = historyLimit();
       const nextCols = result.nextCollections.map(normalizeCollection);
       const nextEnvs = result.nextEnvironments.map(normalizeEnvironment);
       const nextGlobals = normalizeEnvVarList(result.nextGlobals);
       const nextHist = result.nextHistory
-        .slice(0, MAX_HISTORY_ENTRIES)
+        .slice(0, limit)
         .map(normalizeHistoryEntry);
       const nextEnvId =
         result.nextActiveEnvId !== null &&
@@ -2069,7 +2422,7 @@ export function createWorkspaceStore(
         history.set(nextHist);
         activeEnvId.set(nextEnvId);
       });
-      scheduleSave();
+      runPersist(() => repo.replaceWorkspace(buildWorkspaceState(true)));
 
       const r = result.report;
       const colChanged =
@@ -2103,6 +2456,41 @@ export function createWorkspaceStore(
           : "Postman migration completed (no new items imported)";
       showToast(summary, parts.length > 0 ? "success" : "info");
     },
+
+    openDatabaseModal(): void {
+      databaseModalOpen.set(true);
+    },
+
+    closeDatabaseModal(): void {
+      databaseModalOpen.set(false);
+    },
+
+    async getDatabaseStatus(): Promise<DatabaseStatus> {
+      await flushPersistence();
+      return repo.getDatabaseStatus();
+    },
+
+    async checkDatabaseIntegrity(): Promise<DatabaseIntegrityReport> {
+      await flushPersistence();
+      return repo.checkDatabaseIntegrity();
+    },
+
+    async backupDatabase(): Promise<DatabaseBackupResult> {
+      await flushPersistence();
+      return repo.backupDatabase();
+    },
+
+    async exportWorkspaceDatabaseJson(): Promise<DatabaseBackupResult> {
+      await flushPersistence();
+      return repo.exportWorkspaceJson();
+    },
+
+    async vacuumDatabase(): Promise<DatabaseVacuumResult> {
+      await flushPersistence();
+      return repo.vacuumDatabase();
+    },
+
+    flushPersistence,
 
     openSaveModal(): void {
       saveModalOpen.set(true);
@@ -2142,7 +2530,7 @@ export function createWorkspaceStore(
       filename: string,
       content: string,
     ): Promise<string | null> {
-      return adapter.writeTextFile(filename, content);
+      return repo.writeTextFile(filename, content);
     },
   };
 

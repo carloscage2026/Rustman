@@ -1015,7 +1015,10 @@ describe("WorkspaceStore", () => {
       },
     });
 
-    const ws = createWorkspaceStore(adapter, { saveDebounceMs: 10 });
+    const ws = createWorkspaceStore(adapter, {
+      saveDebounceMs: 10,
+      defaultHistoryLimit: 200,
+    });
     await waitFor(() => ws.ready());
     expect(ws.history()).toHaveLength(199);
 

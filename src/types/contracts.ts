@@ -11,12 +11,19 @@ import type {
   CollectionFolder,
   CollectionRequestItem,
   ConsoleEntry,
+  DatabaseBackendKind,
+  DatabaseBackupResult,
+  DatabaseIntegrityReport,
+  DatabaseStatus,
+  DatabaseVacuumResult,
   EnvVariable,
   Environment,
   ExportModalData,
   HistoryEntry,
   ImportModalMode,
   KeyValueRow,
+  PersistedSessionTab,
+  PersistedWorkspaceState,
   PromptModalData,
   RequestDraft,
   RequestSubTab,
@@ -33,12 +40,69 @@ export interface StoreAdapter {
   writeJson<T>(key: string, data: T): Promise<void>;
   remove(key: string): Promise<void>;
   writeTextFile(filename: string, content: string): Promise<string | null>;
-  backendName(): "fs" | "storage";
+  backendName(): DatabaseBackendKind;
+}
+
+export type VariableScopeType = "global" | "environment" | "collection";
+
+export interface WorkspaceRepository {
+  backendName(): DatabaseBackendKind;
+  dbPath(): string | null;
+  loadWorkspace(): Promise<PersistedWorkspaceState | null>;
+  seedWorkspace(state: PersistedWorkspaceState): Promise<void>;
+  replaceWorkspace(state: PersistedWorkspaceState): Promise<void>;
+
+  upsertCollection(collection: Collection, sortOrder: number): Promise<void>;
+  upsertCollectionTree(collection: Collection, sortOrder: number): Promise<void>;
+  deleteCollection(collectionId: string): Promise<void>;
+  upsertFolder(
+    collectionId: string,
+    parentFolderId: string | null,
+    folder: CollectionFolder,
+    sortOrder: number,
+  ): Promise<void>;
+  deleteFolder(folderId: string): Promise<void>;
+  upsertRequest(
+    collectionId: string,
+    folderId: string | null,
+    request: CollectionRequestItem,
+    sortOrder: number,
+  ): Promise<void>;
+  deleteRequest(requestId: string): Promise<void>;
+
+  upsertEnvironment(environment: Environment, sortOrder: number): Promise<void>;
+  deleteEnvironment(environmentId: string): Promise<void>;
+  replaceVariables(
+    scopeType: VariableScopeType,
+    scopeId: string,
+    variables: EnvVariable[],
+  ): Promise<void>;
+
+  appendHistory(entry: HistoryEntry, limit: number): Promise<void>;
+  deleteHistory(entryId: string): Promise<void>;
+  clearHistory(): Promise<void>;
+  pruneHistory(limit: number): Promise<number>;
+
+  saveSession(
+    tabs: PersistedSessionTab[],
+    activeTabId: string | null,
+  ): Promise<void>;
+  setSetting<T>(key: string, value: T): Promise<void>;
+  writeTextFile(filename: string, content: string): Promise<string | null>;
+
+  getDatabaseStatus(): Promise<DatabaseStatus>;
+  checkDatabaseIntegrity(): Promise<DatabaseIntegrityReport>;
+  backupDatabase(filename?: string): Promise<DatabaseBackupResult>;
+  exportWorkspaceJson(filename?: string): Promise<DatabaseBackupResult>;
+  vacuumDatabase(): Promise<DatabaseVacuumResult>;
+  close?(): Promise<void>;
 }
 
 export interface WorkspaceStore {
   // Reactive state accessors
   ready(): boolean;
+  storageBackend(): DatabaseBackendKind;
+  historyLimit(): number;
   collections(): Collection[];
   history(): HistoryEntry[];
   environments(): Environment[];
@@ -60,6 +124,7 @@ export interface WorkspaceStore {
   importModalOpen(): boolean;
   importModalMode(): ImportModalMode;
   migrationWizardOpen(): boolean;
+  databaseModalOpen(): boolean;
   saveModalOpen(): boolean;
   exportModalData(): ExportModalData | null;
   promptModalData(): PromptModalData | null;
@@ -130,6 +195,7 @@ export interface WorkspaceStore {
   openHistoryEntry(entry: HistoryEntry): void;
   deleteHistoryEntry(entryId: string): void;
   clearHistory(): void;
+  setHistoryLimit(limit: number): Promise<number>;
 
   // Environment & Global actions
   setActiveEnvId(envId: string | null): void;
@@ -164,6 +230,14 @@ export interface WorkspaceStore {
   openMigrationWizard(): void;
   closeMigrationWizard(): void;
   applyMigrationResult(result: MigrationExecutionResult): void;
+  openDatabaseModal(): void;
+  closeDatabaseModal(): void;
+  getDatabaseStatus(): Promise<DatabaseStatus>;
+  checkDatabaseIntegrity(): Promise<DatabaseIntegrityReport>;
+  backupDatabase(): Promise<DatabaseBackupResult>;
+  exportWorkspaceDatabaseJson(): Promise<DatabaseBackupResult>;
+  vacuumDatabase(): Promise<DatabaseVacuumResult>;
+  flushPersistence(): Promise<void>;
   openSaveModal(): void;
   closeSaveModal(): void;
   openExportModal(data: ExportModalData): void;
