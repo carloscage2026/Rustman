@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::DbResult;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS collections (
@@ -124,6 +124,59 @@ ALTER TABLE collections ADD COLUMN auth_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE folders ADD COLUMN auth_json TEXT NOT NULL DEFAULT '';
 "#;
 
+/// Scenarios, data files and run reports.
+const MIGRATION_V3_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS scenarios (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS data_files (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    format TEXT NOT NULL,
+    content TEXT NOT NULL,
+    row_count INTEGER NOT NULL DEFAULT 0,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS run_reports (
+    id TEXT PRIMARY KEY NOT NULL,
+    source_kind TEXT NOT NULL,
+    source_id TEXT NOT NULL DEFAULT '',
+    source_name TEXT NOT NULL DEFAULT '',
+    trigger_kind TEXT NOT NULL DEFAULT 'manual',
+    schedule_id TEXT,
+    status TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    data_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_reports_started
+    ON run_reports (started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_run_reports_source
+    ON run_reports (source_kind, source_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS run_step_results (
+    run_id TEXT NOT NULL REFERENCES run_reports(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    iteration INTEGER NOT NULL DEFAULT 0,
+    data_json TEXT NOT NULL,
+    detail_json TEXT,
+    PRIMARY KEY (run_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_steps_outcome
+    ON run_step_results (run_id, outcome, seq);
+"#;
+
 #[cfg(test)]
 pub fn v1_sql_for_tests() -> String {
     MIGRATION_V1_SQL.to_string()
@@ -147,6 +200,10 @@ pub fn migrate(conn: &mut Connection) -> DbResult<()> {
     if current_version < 2 {
         tx.execute_batch(MIGRATION_V2_SQL)?;
         tx.pragma_update(None, "user_version", 2_i64)?;
+    }
+    if current_version < 3 {
+        tx.execute_batch(MIGRATION_V3_SQL)?;
+        tx.pragma_update(None, "user_version", 3_i64)?;
     }
     tx.commit()?;
     Ok(())

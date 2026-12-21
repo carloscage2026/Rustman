@@ -23,6 +23,7 @@ import {
   formatDuration,
   formatScriptSourceLabel,
 } from "../engine";
+import { useTesting } from "../testing";
 import { useWorkspace } from "../types/contracts";
 import { useUpdater } from "../updater";
 import type {
@@ -158,6 +159,9 @@ function formatEntryForCopy(entry: ConsoleEntry): string {
 export function StatusBar() {
   const ws = useWorkspace();
   const updater = useUpdater();
+  const testing = useTesting();
+
+  const runningTests = computed(() => testing.liveRuns().filter((r) => r.report.status === "running"));
 
   const lastEntry = computed<ConsoleEntry | null>(() => {
     const list = ws.consoleEntries();
@@ -247,6 +251,22 @@ export function StatusBar() {
       </View>
 
       <View class="flex-row items-center gap-2.5">
+        <Button
+          testID="statusbar-runs-btn"
+          accessibilityLabel="Show the running test"
+          onPress={() => {
+            const first = runningTests()[0];
+            if (first) testing.openReport(first.runId);
+          }}
+          class={runningTests().length > 0 ? "flex-row items-center gap-1 rounded px-1.5 py-0.5 bg-sky-500/15 hover:bg-sky-500/25" : "hidden"}
+        >
+          <View class="w-1.5 h-1.5 rounded-full bg-sky-400" />
+          <Text testID="statusbar-runs-label" class="text-[10px] font-mono text-sky-300">
+            {runningTests().length === 1
+              ? `Running ${runningTests()[0].report.sourceName} · ${runningTests()[0].report.totals.steps} steps`
+              : `${runningTests().length} runs`}
+          </Text>
+        </Button>
         <Text class="text-[10px] font-mono text-muted-foreground">
           {envLabel()}
         </Text>

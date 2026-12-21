@@ -8,6 +8,7 @@ mod db;
 mod error;
 mod http;
 mod repo;
+mod report;
 mod schema;
 mod types;
 
@@ -247,6 +248,183 @@ impl SqliteStore {
         .map_err(map_err)
     }
 
+    /// Lists saved test scenarios as a JSON array.
+    pub async fn list_scenarios(db_path: String) -> Result<String, String> {
+        run_db(move |reg| Ok(serde_json::to_string(&repo::testing::list_scenarios(reg.get_or_open(&db_path)?)?)?))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Inserts or updates a scenario (`scenarioJson`: the whole scenario).
+    pub async fn upsert_scenario(db_path: String, scenario_json: String, sort_order: i64) -> Result<(), String> {
+        run_db(move |reg| {
+            let value: serde_json::Value = serde_json::from_str(&scenario_json)?;
+            repo::testing::upsert_scenario(reg.get_or_open(&db_path)?, &value, sort_order)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a scenario.
+    pub async fn delete_scenario(db_path: String, scenario_id: String) -> Result<(), String> {
+        run_db(move |reg| repo::testing::delete_scenario(reg.get_or_open(&db_path)?, &scenario_id))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Lists data files without their content, newest first, as JSON.
+    pub async fn list_data_files(db_path: String) -> Result<String, String> {
+        run_db(move |reg| Ok(serde_json::to_string(&repo::testing::list_data_files(reg.get_or_open(&db_path)?)?)?))
+            .await
+            .map_err(map_err)
+    }
+
+    /// One data file with its content as JSON, or null.
+    pub async fn get_data_file(db_path: String, file_id: String) -> Result<String, String> {
+        run_db(move |reg| Ok(serde_json::to_string(&repo::testing::get_data_file(reg.get_or_open(&db_path)?, &file_id)?)?))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Inserts or replaces a data file.
+    pub async fn upsert_data_file(db_path: String, file_json: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let file: repo::testing::DataFileDto = serde_json::from_str(&file_json)?;
+            repo::testing::upsert_data_file(reg.get_or_open(&db_path)?, &file)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a data file.
+    pub async fn delete_data_file(db_path: String, file_id: String) -> Result<(), String> {
+        run_db(move |reg| repo::testing::delete_data_file(reg.get_or_open(&db_path)?, &file_id))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Inserts or updates a run report (`reportJson`: the whole report).
+    pub async fn save_run_report(db_path: String, report_json: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let value: serde_json::Value = serde_json::from_str(&report_json)?;
+            repo::testing::save_run_report(reg.get_or_open(&db_path)?, &value)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Appends step results (a JSON array) to a run.
+    pub async fn append_run_steps(db_path: String, run_id: String, steps_json: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let steps: Vec<serde_json::Value> = serde_json::from_str(&steps_json)?;
+            repo::testing::append_run_steps(reg.get_or_open(&db_path)?, &run_id, &steps)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Lists run reports, newest first, optionally of one source, as JSON.
+    pub async fn list_run_reports(
+        db_path: String,
+        limit: i64,
+        offset: i64,
+        source_kind: Option<String>,
+        source_id: Option<String>,
+    ) -> Result<String, String> {
+        run_db(move |reg| {
+            let rows = repo::testing::list_run_reports(
+                reg.get_or_open(&db_path)?,
+                limit,
+                offset,
+                source_kind.as_deref(),
+                source_id.as_deref(),
+            )?;
+            Ok(serde_json::to_string(&rows)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// One run report as JSON, or null.
+    pub async fn get_run_report(db_path: String, run_id: String) -> Result<String, String> {
+        run_db(move |reg| Ok(serde_json::to_string(&repo::testing::get_run_report(reg.get_or_open(&db_path)?, &run_id)?)?))
+            .await
+            .map_err(map_err)
+    }
+
+    /// A page of a run's step results as JSON (failed and errored only, or one iteration, when asked).
+    pub async fn list_run_steps(
+        db_path: String,
+        run_id: String,
+        offset: i64,
+        limit: i64,
+        only_failed: bool,
+        iteration: Option<i64>,
+        with_detail: bool,
+    ) -> Result<String, String> {
+        run_db(move |reg| {
+            let rows = repo::testing::list_run_steps(
+                reg.get_or_open(&db_path)?,
+                &run_id,
+                offset,
+                limit,
+                only_failed,
+                iteration,
+                with_detail,
+            )?;
+            Ok(serde_json::to_string(&rows)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// The request/response snapshot of one step as JSON, or null.
+    pub async fn get_run_step_detail(db_path: String, run_id: String, seq: i64) -> Result<String, String> {
+        run_db(move |reg| {
+            Ok(serde_json::to_string(&repo::testing::get_run_step_detail(reg.get_or_open(&db_path)?, &run_id, seq)?)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a run report and its steps.
+    pub async fn delete_run_report(db_path: String, run_id: String) -> Result<(), String> {
+        run_db(move |reg| repo::testing::delete_run_report(reg.get_or_open(&db_path)?, &run_id))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Keeps the newest `keep` run reports; returns how many were deleted.
+    pub async fn prune_run_reports(db_path: String, keep: i64) -> Result<i64, String> {
+        run_db(move |reg| repo::testing::prune_run_reports(reg.get_or_open(&db_path)?, keep))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Writes a run report and its steps as `format` (`html`, `junit` or `json`) to `targetPath`; returns `{ path, sizeBytes }` as JSON.
+    pub async fn export_run_report(
+        db_path: String,
+        run_id: String,
+        format: String,
+        target_path: String,
+    ) -> Result<String, String> {
+        run_db(move |reg| {
+            let format = report::ReportFormat::parse(&format)
+                .ok_or_else(|| DbError::InvalidInput(format!("Unknown report format \"{format}\"")))?;
+            let res = repo::testing::export_run_report(reg.get_or_open(&db_path)?, &run_id, format, &target_path)?;
+            Ok(serde_json::to_string(&res)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes every run report.
+    pub async fn clear_run_reports(db_path: String) -> Result<(), String> {
+        run_db(move |reg| repo::testing::clear_run_reports(reg.get_or_open(&db_path)?))
+            .await
+            .map_err(map_err)
+    }
+
     /// Deletes a single request history entry.
     pub async fn delete_history(db_path: String, entry_id: String) -> Result<(), String> {
         run_db(move |reg| {
@@ -395,6 +573,7 @@ fn register(registry: &mut Registry) {
         .module::<body::js::BodyFormat>()
         .module::<http::js::HttpEngine>()
         .module::<checks::js::Checks>()
+        .module::<report::js::Reports>()
         .module::<auth::js::AuthSigner>()
         .module::<auth::js::OAuthCallback>()
         .class::<body::js::BodyDocument>();
@@ -403,6 +582,71 @@ fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stores_scenarios_data_files_and_paged_run_steps() {
+        let mut conn = db::open_connection(":memory:testing-repo").unwrap();
+        let scenario = serde_json::json!({ "id": "s1", "name": "Smoke", "steps": [] });
+        repo::testing::upsert_scenario(&conn, &scenario, 0).unwrap();
+        repo::testing::upsert_scenario(&conn, &serde_json::json!({ "id": "s1", "name": "Smoke v2", "steps": [1] }), 0).unwrap();
+        let listed = repo::testing::list_scenarios(&conn).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["name"], "Smoke v2");
+
+        let file = repo::testing::DataFileDto {
+            id: "d1".into(),
+            name: "users.csv".into(),
+            format: "csv".into(),
+            content: Some("id\n1\n2".into()),
+            row_count: 2,
+            size_bytes: 8,
+            created_at: 5,
+        };
+        repo::testing::upsert_data_file(&conn, &file).unwrap();
+        assert!(repo::testing::list_data_files(&conn).unwrap()[0].content.is_none());
+        assert_eq!(repo::testing::get_data_file(&conn, "d1").unwrap().unwrap().content.as_deref(), Some("id\n1\n2"));
+
+        for (id, started) in [("r1", 10), ("r2", 20), ("r3", 30)] {
+            let report = serde_json::json!({ "id": id, "sourceKind": "scenario", "sourceId": "s1", "sourceName": "Smoke", "status": "running", "startedAt": started });
+            repo::testing::save_run_report(&conn, &report).unwrap();
+        }
+        let steps: Vec<serde_json::Value> = (0..5)
+            .map(|i| serde_json::json!({ "seq": i, "iteration": i % 2, "outcome": if i == 3 { "failed" } else { "passed" }, "name": format!("step {i}"), "detail": { "n": i } }))
+            .collect();
+        repo::testing::append_run_steps(&mut conn, "r3", &steps).unwrap();
+
+        let page = repo::testing::list_run_steps(&conn, "r3", 1, 2, false, None, false).unwrap();
+        assert_eq!(page.iter().map(|s| s["seq"].as_i64().unwrap()).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(page[0].get("detail").is_none());
+        let failed = repo::testing::list_run_steps(&conn, "r3", 0, 50, true, None, true).unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["detail"]["n"], 3);
+        assert_eq!(repo::testing::list_run_steps(&conn, "r3", 0, 50, false, Some(1), false).unwrap().len(), 2);
+        assert_eq!(repo::testing::get_run_step_detail(&conn, "r3", 4).unwrap().unwrap()["n"], 4);
+
+        let newest = repo::testing::list_run_reports(&conn, 2, 0, None, None).unwrap();
+        assert_eq!(newest.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["r3", "r2"]);
+        assert_eq!(repo::testing::prune_run_reports(&conn, 1).unwrap(), 2);
+        assert!(repo::testing::get_run_report(&conn, "r1").unwrap().is_none());
+        let tmp_dir = std::env::temp_dir().join(format!("rustman-report-export-{}", std::process::id()));
+        let target = tmp_dir.join("exports/r3.xml");
+        let exported = repo::testing::export_run_report(
+            &conn,
+            "r3",
+            report::ReportFormat::Junit,
+            &target.to_string_lossy(),
+        )
+        .unwrap();
+        let xml = std::fs::read_to_string(&exported.path).unwrap();
+        assert_eq!(xml.matches("<testcase ").count(), 5);
+        assert!(xml.contains("<failure "));
+        assert!(exported.size_bytes as usize == xml.len());
+        assert!(repo::testing::export_run_report(&conn, "missing", report::ReportFormat::Json, &target.to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        repo::testing::delete_run_report(&conn, "r3").unwrap();
+        assert!(repo::testing::list_run_steps(&conn, "r3", 0, 50, false, None, false).unwrap().is_empty());
+    }
 
     #[test]
     fn migrates_v1_files_to_v2_with_a_backup_first() {
@@ -430,7 +674,7 @@ mod tests {
         let backups: Vec<_> = std::fs::read_dir(dir.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let name = backups[0].as_ref().unwrap().file_name().into_string().unwrap();
-        assert!(name.starts_with("rustman-v1-before-v2-"), "{name}");
+        assert!(name.starts_with("rustman-v1-before-v3-"), "{name}");
         drop(conn);
         // Opening a current database makes no further backup.
         db::open_connection(path.to_str().unwrap()).unwrap();

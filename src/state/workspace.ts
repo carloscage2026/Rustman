@@ -536,6 +536,7 @@ const VALID_SIDEBAR_SECTIONS: ReadonlySet<string> = new Set([
   "collections",
   "history",
   "environments",
+  "testing",
 ]);
 
 function normalizeSessionTab(

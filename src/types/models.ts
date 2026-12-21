@@ -388,7 +388,12 @@ export type MainView =
   | { kind: "scope"; target: ScopeInspectorTarget }
   | { kind: "cookies" }
   | { kind: "tokens" }
-  | { kind: "settings" };
+  | { kind: "settings" }
+  /** The collection runner's setup for a collection or one of its folders. */
+  | { kind: "runner"; collectionId: string; folderId: string | null }
+  | { kind: "scenario"; scenarioId: string }
+  /** A run, live while it runs. */
+  | { kind: "report"; runId: string };
 
 export const REQUEST_VIEW: MainView = { kind: "request" };
 
@@ -647,7 +652,7 @@ export interface Environment {
   updatedAt: number;
 }
 
-export type SidebarSection = "collections" | "history" | "environments";
+export type SidebarSection = "collections" | "history" | "environments" | "testing";
 export type ImportModalMode = "curl" | "postman";
 
 export interface ExportModalData {
@@ -734,6 +739,11 @@ export interface DatabaseCounts {
   variables: number;
   history: number;
   sessionTabs: number;
+  /** Tests (SQLite only; the StoreAdapter backend keeps them under their own keys). */
+  scenarios?: number;
+  dataFiles?: number;
+  runReports?: number;
+  runSteps?: number;
 }
 
 export interface DatabaseStatus {

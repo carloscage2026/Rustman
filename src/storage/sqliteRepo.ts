@@ -1119,7 +1119,7 @@ export function createLegacyAdapterWorkspaceRepository(
       return {
         dbPath: null,
         backend: adapter.backendName(),
-        schemaVersion: 2,
+        schemaVersion: 3,
         journalMode: "N/A",
         dbSizeBytes: serialized.length,
         walSizeBytes: 0,

@@ -36,7 +36,12 @@ import {
   hasAnyScript,
   isWebSocketDraft,
 } from "../types/models";
+import { useTesting } from "../testing";
+import { TestingSidebar } from "./testing/TestingSidebar";
 import { AppButton, MethodBadge, statusBadgeClasses, Visible } from "./ui";
+
+/** Scenarios the request menu offers to add a request to. */
+const ADD_TO_SCENARIO_SLOTS = [0, 1, 2, 3, 4, 5] as const;
 
 const GLOBALS_TARGET_ID = "__globals__";
 
@@ -223,6 +228,10 @@ export function Sidebar() {
 
   const actionMenu = signal<ActionMenuTarget | null>(null);
   const selectedEnvId = signal<string | null>(null);
+  const testing = useTesting();
+  const scenarioChoices = computed(() =>
+    [...testing.scenarios()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, ADD_TO_SCENARIO_SLOTS.length),
+  );
 
   const normalizedQuery = computed(() => ws.sidebarSearch().trim().toLowerCase());
   const expandedIdSet = computed<ReadonlySet<string>>(
@@ -378,6 +387,8 @@ export function Sidebar() {
           content: json,
           suggestedFilename: `${sanitizeSlug(col.name)}.postman_collection.json`,
         });
+      } else if (action === "run") {
+        testing.openRunner({ collectionId: col.id, folderId: null });
       } else if (action === "delete") {
         ws.deleteCollection(col.id);
         ws.showToast(`Deleted collection "${col.name}"`, "info");
@@ -423,6 +434,8 @@ export function Sidebar() {
           collectionId,
           folderId: folder.id,
         });
+      } else if (action === "run") {
+        testing.openRunner({ collectionId, folderId: folder.id });
       } else if (action === "delete") {
         ws.deleteFolder(collectionId, folder.id);
         ws.showToast(`Deleted folder "${folder.name}"`, "info");
@@ -449,6 +462,19 @@ export function Sidebar() {
           ws.showToast(`Renamed request to "${name}"`, "success");
         },
       });
+    } else if (action === "new-scenario") {
+      const scenario = testing.createScenario(item.name);
+      testing.addRequestToScenario(scenario.id, { collectionId, requestId: item.id });
+      ws.setSidebarSection("testing");
+      testing.openScenario(scenario.id);
+      ws.showToast(`Created scenario "${scenario.name}"`, "success");
+    } else if (action.startsWith("add-to-scenario:")) {
+      const scenarioId = action.slice("add-to-scenario:".length);
+      const scenario = testing.scenario(scenarioId);
+      if (scenario) {
+        testing.addRequestToScenario(scenarioId, { collectionId, requestId: item.id });
+        ws.showToast(`Added "${item.name}" to "${scenario.name}"`, "success");
+      }
     } else if (action === "delete") {
       ws.deleteCollectionRequest(collectionId, item.id);
       ws.showToast(`Deleted "${item.name}"`, "info");
@@ -604,6 +630,8 @@ export function Sidebar() {
         return "Filter history...";
       case "environments":
         return "Filter environments & vars...";
+      case "testing":
+        return "Filter scenarios, data & runs...";
       default:
         return "Filter collections & requests...";
     }
@@ -678,6 +706,17 @@ export function Sidebar() {
               {String(ws.environments().length)}
             </Text>
           </View>
+        </Tab>
+        <Tab
+          testID="sidebar-tab-testing"
+          selected={ws.sidebarSection() === "testing"}
+          onPress={() => {
+            actionMenu.set(null);
+            ws.setSidebarSection("testing");
+          }}
+          class="flex-1 flex-row items-center justify-center gap-1 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-card"
+        >
+          <Text class="text-xs font-medium text-foreground">Tests</Text>
         </Tab>
       </Tabs>
 
@@ -1070,6 +1109,13 @@ export function Sidebar() {
                 </Text>
               </Button>
               <Button
+                testID="col-action-run"
+                onPress={() => handleMenuAction("run")}
+                class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+              >
+                <Text class="text-xs text-emerald-400 font-medium">Run Collection…</Text>
+              </Button>
+              <Button
                 testID="col-action-rename"
                 onPress={() => handleMenuAction("rename")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
@@ -1136,6 +1182,13 @@ export function Sidebar() {
                 <Text class="text-xs text-popover-foreground">Scripts</Text>
               </Button>
               <Button
+                testID="fld-action-run"
+                onPress={() => handleMenuAction("run")}
+                class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+              >
+                <Text class="text-xs text-emerald-400 font-medium">Run Folder…</Text>
+              </Button>
+              <Button
                 testID="fld-action-rename"
                 onPress={() => handleMenuAction("rename")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
@@ -1184,6 +1237,35 @@ export function Sidebar() {
                 </Text>
               </Button>
               <View class="h-px bg-border my-1" />
+              <Text class="px-2.5 pt-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                Add to Scenario
+              </Text>
+              {ADD_TO_SCENARIO_SLOTS.map((slot) => (
+                <Button
+                  testID={`req-action-add-to-scenario-${slot}`}
+                  onPress={() => {
+                    const target = scenarioChoices()[slot];
+                    if (target) handleMenuAction(`add-to-scenario:${target.id}`);
+                  }}
+                  class={
+                    scenarioChoices()[slot]
+                      ? "flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+                      : "hidden"
+                  }
+                >
+                  <Text class="text-xs text-popover-foreground">
+                    {scenarioChoices()[slot]?.name ?? ""}
+                  </Text>
+                </Button>
+              ))}
+              <Button
+                testID="req-action-new-scenario"
+                onPress={() => handleMenuAction("new-scenario")}
+                class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+              >
+                <Text class="text-xs text-primary">New Scenario with This Request</Text>
+              </Button>
+              <View class="h-px bg-border my-1" />
               <Button
                 testID="req-action-delete"
                 onPress={() => handleMenuAction("delete")}
@@ -1196,6 +1278,17 @@ export function Sidebar() {
             </View>
           </View>
         </Overlay>
+      </Visible>
+
+      {/* =================================================================== */}
+      {/* PANEL 4: TESTS (scenarios, data files, recent runs)                 */}
+      {/* =================================================================== */}
+      <Visible
+        when={ws.sidebarSection() === "testing"}
+        testID="sidebar-panel-testing"
+        class="flex-col flex-1"
+      >
+        <TestingSidebar />
       </Visible>
 
       {/* =================================================================== */}

@@ -24,6 +24,7 @@ import type {
   NetworkPreferences,
   NetworkStore,
   NetworkStoreOptions,
+  RunTransportSession,
 } from "./types";
 
 export const NETWORK_PREFS_STORAGE_KEY = "network-prefs";
@@ -243,6 +244,23 @@ export function createNetworkStore(options?: NetworkStoreOptions): NetworkStore 
         cookieError.set(errorMessage(err));
       }
       await refreshCookies();
+    },
+
+    async openRunSession(copyWorkspaceCookies: boolean): Promise<RunTransportSession> {
+      if (!bridge || engine() !== "native") {
+        return { fetchImpl: fallbackFetch, jarId: null, dispose: async () => undefined };
+      }
+      const jarId = await bridge.createJar(copyWorkspaceCookies ? WORKSPACE_JAR_ID : null);
+      let disposed = false;
+      return {
+        fetchImpl: createNativeFetch(bridge, { jarId }),
+        jarId,
+        async dispose(): Promise<void> {
+          if (disposed) return;
+          disposed = true;
+          await bridge.dropJar(jarId);
+        },
+      };
     },
 
     async cookieHeaderFor(url: string): Promise<string> {

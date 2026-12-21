@@ -27,8 +27,15 @@ Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS eng
 - **Variables & Interpolation:** Recursive `{{variable}}` interpolation across URL, Params, Headers, Auth, and Body with live resolved-URL preview and unresolved-variable warnings.
 - **cURL Import & Export:** Shell-aware cURL parser (`-X`, `-H`, `-d`/`--data*`/`--json`, `-F`, `-u`, `-L`, `-A`, `-b`, `-G`, `-I`, multiline continuations) and cURL generator with variable interpolation.
 
+### Collection Runner, Scenarios & Reports
+- **Collection Runner:** **Run Collection…** / **Run Folder…** in the sidebar's ⋯ menu lists the HTTP requests in run order (each level's folders first, depth first), lets you uncheck and reorder them, and runs them with their collection, folder and request scripts, auth, assertions and extractors. `pm.execution.setNextRequest(name | id | null)` and `postman.setNextRequest` jump to another request of the run or end the iteration; `pm.execution.skipRequest()` skips one.
+- **Run Settings:** environment (the active one, a fixed one, or none), iterations (up to 10,000), a delay between requests, what a failure does (continue, stop the iteration, stop the run), whether the run's global, collection and environment variable values are kept afterwards, an empty cookie jar or a copy of the workspace cookies (runs never write cookies back), and which steps keep a request/response snapshot.
+- **Data-Driven Runs:** Import a CSV (RFC 4180: quotes, escapes, line breaks in fields, BOM) or a JSON array of objects as a data file; each iteration gets one row as `{{column}}` variables and `pm.iterationData`, and the last row repeats when there are more iterations than rows. Data files are stored in the database, so runs do not depend on files on disk.
+- **Test Scenarios:** The sidebar's **Tests** section holds scenarios: ordered, nestable groups of request steps. A step references a saved request (always the current version, in its collection's scope) or keeps a copy to edit; it adds case variables (for that step only, over data and environment values), its own assertions and extractors, and retries. **Save as Scenario** turns a collection run into one; a request's ⋯ menu adds it to a scenario. Variables flow from step to step through the run.
+- **Reports:** Runs show live progress and keep a report: totals, pass rate, per-step status, timings, tests, script errors and (for failed steps by default) the request and response with `Authorization`, cookies, tokens and signatures masked. Filter by failed steps or iteration, and export a self-contained **HTML** page, **JUnit XML** (one test suite per iteration) or **JSON**, written by the Rust extension straight from the database to `~/.rustman/exports/`. The newest 500 reports are kept (adjustable in the Storage dialog).
+
 ### Local Persistence & Organization
-- **SQLite Persistent Storage (WAL):** Stores workspace data incrementally in normalized relational tables (`collections`, `folders`, `requests`, `environments`, `variables`, `history_entries`, `session_tabs`, `app_settings`) inside `~/.rustman/rustman.db` via the embedded `ext/rustman-native` Rust extension (`rusqlite` bundled), with seamless `Storage` fallback in headless environments.
+- **SQLite Persistent Storage (WAL):** Stores workspace data incrementally in normalized relational tables (`collections`, `folders`, `requests`, `environments`, `variables`, `history_entries`, `session_tabs`, `app_settings`, and `scenarios`, `data_files`, `run_reports`, `run_step_results` for tests) inside `~/.rustman/rustman.db` via the embedded `ext/rustman-native` Rust extension (`rusqlite` bundled), with seamless `Storage` fallback in headless environments.
 - **Session Recovery:** Automatically persists open request tabs, unsaved drafts, active sub-tabs, and the active tab selection across app restarts.
 - **Database Management & Backups:** Built-in **Storage / SQLite** dialog (accessible from the Top Bar and Status Bar) displaying table counts, DB/WAL size, configurable history retention (`200`–`5,000` entries, default `2,000`), `PRAGMA integrity_check` + foreign-key verification, hot online `.db` backups (`~/.rustman/backups/`), JSON workspace snapshots (`~/.rustman/exports/`), and `VACUUM` compaction.
 - **Collections:** Nested folders & requests CRUD (create, rename, duplicate, delete), live search filter, active request tracking, and starter API examples out of the box.
@@ -63,6 +70,8 @@ Rustman/
 ├── ext/rustman-native/src/http/           # Rust HTTP engine: transport, cookie jars, body decoding, timings
 ├── ext/rustman-native/src/checks/         # JSONPath / regex / JSON Schema assertions & extractors
 ├── ext/rustman-native/src/auth/           # Digest, SigV4, Hawk, OAuth 1.0a, JWT signing & OAuth loopback listener
+├── ext/rustman-native/src/report/         # HTML / JUnit XML / JSON run report rendering
+├── ext/rustman-native/src/repo/testing.rs # Scenarios, data files & paged run reports (schema v3)
 ├── tsconfig.json                          # Extends generated .nsh/tsconfig.json
 └── src/
     ├── desktop/
@@ -75,6 +84,14 @@ Rustman/
     ├── auth/
     │   ├── oauth2.ts                      # OAuth 2.0 flows, PKCE & token requests
     │   └── oauthStore.ts                  # Token store: refresh, single-flight, browser authorization
+    ├── testing/
+    │   ├── runner.ts                      # Headless run executor: iterations, data rows, retries, failure policy
+    │   ├── collectionRun.ts               # Collection run order, selection & save as scenario
+    │   ├── scenarioOps.ts                 # Immutable step tree edits
+    │   ├── dataFile.ts                    # CSV / JSON data file parsing
+    │   ├── redact.ts                      # Secret masking for reports
+    │   ├── repository.ts                  # SQLite & StoreAdapter storage of scenarios and reports
+    │   └── testingStore.ts                # Scenarios, data files, live runs & reports
     ├── engine/
     │   ├── http.ts                        # Native CORS-free fetch execution, auth, body, timeout
     │   ├── transport.ts                   # Fetch adapters: Rustman HTTP engine & system stack
@@ -108,6 +125,7 @@ Rustman/
         ├── TokenManager.tsx               # OAuth 2.0 token store view
         ├── CookieManager.tsx              # Workspace cookie jar viewer & editor
         ├── SettingsPanel.tsx              # App-wide settings (HTTP engine)
+        ├── testing/                       # Tests sidebar, collection runner, scenario editor & report view
         ├── RequestResponse.test.tsx       # 6 Request/Response UI integration tests
         └── SidebarModals.test.tsx         # 5 TopBar/Sidebar/Modals UI integration tests
 ```

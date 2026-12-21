@@ -65,6 +65,10 @@ pub fn get_status(conn: &Connection, db_path: &str) -> DbResult<DatabaseStatusDt
         variables: count_table(conn, "variables")?,
         history: count_table(conn, "history_entries")?,
         session_tabs: count_table(conn, "session_tabs")?,
+        scenarios: count_table(conn, "scenarios")?,
+        data_files: count_table(conn, "data_files")?,
+        run_reports: count_table(conn, "run_reports")?,
+        run_steps: count_table(conn, "run_step_results")?,
     };
 
     Ok(DatabaseStatusDto {
@@ -171,7 +175,19 @@ pub fn export_workspace_json(
     }
 
     let snapshot = load_workspace(conn)?;
-    let json = serde_json::to_string_pretty(&snapshot)?;
+    let mut value = serde_json::to_value(&snapshot)?;
+    if let Some(obj) = value.as_object_mut() {
+        // Tests go along; run reports stay out (export them one by one).
+        obj.insert("scenarios".into(), serde_json::Value::Array(crate::repo::testing::list_scenarios(conn)?));
+        let mut files = Vec::new();
+        for info in crate::repo::testing::list_data_files(conn)? {
+            if let Some(file) = crate::repo::testing::get_data_file(conn, &info.id)? {
+                files.push(serde_json::to_value(file)?);
+            }
+        }
+        obj.insert("dataFiles".into(), serde_json::Value::Array(files));
+    }
+    let json = serde_json::to_string_pretty(&value)?;
     let tmp_path_str = format!("{trimmed}.tmp");
     let tmp_path = Path::new(&tmp_path_str);
 

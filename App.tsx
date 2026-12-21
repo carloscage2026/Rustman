@@ -27,12 +27,19 @@ import { createOAuthStore, OAuthContext } from "./src/auth";
 import { TokenManager } from "./src/components/TokenManager";
 import { createNetworkStore, NetworkContext } from "./src/net";
 import { createWorkspaceStore } from "./src/state/workspace";
+import { createStoreAdapter } from "./src/storage/adapter";
+import { createDefaultWorkspaceRepository } from "./src/storage/sqliteRepo";
+import { createTestingRepositoryFor, createTestingStore, TestingContext } from "./src/testing";
+import { ReportView } from "./src/components/testing/ReportView";
+import { RunnerView } from "./src/components/testing/RunnerView";
+import { ScenarioEditor } from "./src/components/testing/ScenarioEditor";
 import { WorkspaceContext } from "./src/types/contracts";
 import { isWebSocketDraft } from "./src/types/models";
 import { createUpdaterStore, UpdaterContext } from "./src/updater";
 
 function WorkspaceShell() {
-  const ws = createWorkspaceStore(undefined, {
+  const repository = createDefaultWorkspaceRepository();
+  const ws = createWorkspaceStore(repository, {
     resolveFetch: () => network.fetchImpl(),
     cookieHeaderFor: (url) => network.cookieHeaderFor(url),
     authRuntime: () => ({
@@ -49,6 +56,15 @@ function WorkspaceShell() {
   });
   const updater = createUpdaterStore({
     onNotify: (text, kind) => ws.showToast(text, kind),
+  });
+  const testing = createTestingStore({
+    repository: createTestingRepositoryFor(repository, createStoreAdapter()),
+    workspace: ws,
+    openRunSession: (copyWorkspaceCookies) => network.openRunSession(copyWorkspaceCookies),
+    authRuntime: (interactive) => ({
+      oauth2Token: (config, ctx) => oauth.getToken(config, ctx),
+      interactive,
+    }),
   });
 
   // Trigger non-blocking quiet update check on startup (packaged builds only)
@@ -108,6 +124,7 @@ function WorkspaceShell() {
       <NetworkContext.Provider value={network}>
       <OAuthContext.Provider value={oauth}>
       <WorkspaceContext.Provider value={ws}>
+      <TestingContext.Provider value={testing}>
       <View
         testID="rustman-root"
         class="flex-col flex-1 bg-background text-foreground"
@@ -184,6 +201,27 @@ function WorkspaceShell() {
                   >
                     <TokenManager />
                   </Visible>
+                  <Visible
+                    when={ws.mainView().kind === "runner"}
+                    testID="workspace-runner-pane"
+                    class="flex-col flex-1"
+                  >
+                    <RunnerView />
+                  </Visible>
+                  <Visible
+                    when={ws.mainView().kind === "scenario"}
+                    testID="workspace-scenario-pane"
+                    class="flex-col flex-1"
+                  >
+                    <ScenarioEditor />
+                  </Visible>
+                  <Visible
+                    when={ws.mainView().kind === "report"}
+                    testID="workspace-report-pane"
+                    class="flex-col flex-1"
+                  >
+                    <ReportView />
+                  </Visible>
                 </View>
               </View>
             </ResizablePanel>
@@ -206,6 +244,7 @@ function WorkspaceShell() {
         <Modals />
         <ToastBanner />
       </View>
+      </TestingContext.Provider>
       </WorkspaceContext.Provider>
       </OAuthContext.Provider>
       </NetworkContext.Provider>

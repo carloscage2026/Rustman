@@ -28,6 +28,13 @@ export interface CookieJarBridge {
 
 export type NetworkNativeBridge = NativeHttpBridge & CookieJarBridge;
 
+export interface RunTransportSession {
+  fetchImpl: typeof fetch;
+  /** The run's jar in the engine, `null` with the system stack. */
+  jarId: string | null;
+  dispose(): Promise<void>;
+}
+
 export interface NetworkStoreOptions {
   /** The native engine, or `null` for none (default: `rustman/native`'s `HttpEngine` when present). */
   bridge?: NetworkNativeBridge | null;
@@ -64,6 +71,13 @@ export interface NetworkStore {
   clearCookies(domain?: string): Promise<void>;
   /** The workspace jar's `Cookie` header for `url` (WebSocket handshakes); empty with the system stack. */
   cookieHeaderFor(url: string): Promise<string>;
+  /**
+   * A transport for a test run with its own cookie jar: empty, or a copy of
+   * the workspace jar's cookies (`copyWorkspaceCookies`). The run's cookies
+   * are never written back; `dispose` drops the jar. With the system stack
+   * it is the system fetch and the OS's cookies.
+   */
+  openRunSession(copyWorkspaceCookies: boolean): Promise<RunTransportSession>;
   /** Saves a pending jar change now. */
   flush(): Promise<void>;
 }

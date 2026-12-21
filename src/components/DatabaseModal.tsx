@@ -20,6 +20,7 @@ import type {
   DatabaseVacuumResult,
 } from "../types/models";
 import { HISTORY_LIMIT_OPTIONS } from "../types/models";
+import { REPORT_LIMIT_OPTIONS, useTesting } from "../testing";
 import { AppButton, ModalDialog } from "./ui";
 
 function formatClock(ts: number): string {
@@ -32,6 +33,7 @@ function formatClock(ts: number): string {
 
 export function DatabaseModal() {
   const ws = useWorkspace();
+  const testing = useTesting();
 
   const status = signal<DatabaseStatus | null>(null);
   const loading = signal(false);
@@ -206,6 +208,8 @@ export function DatabaseModal() {
     { id: "environments", label: "Envs", value: () => st()?.counts.environments ?? ws.environments().length },
     { id: "history", label: "History", value: () => st()?.counts.history ?? ws.history().length },
     { id: "tabs", label: "Tabs", value: () => st()?.counts.sessionTabs ?? ws.tabs().length },
+    { id: "scenarios", label: "Scenarios", value: () => st()?.counts.scenarios ?? testing.scenarios().length },
+    { id: "runs", label: "Runs", value: () => st()?.counts.runReports ?? testing.recentReports().length },
   ];
   const countCards = countMetrics.map((metric) => (
     <View
@@ -362,6 +366,42 @@ export function DatabaseModal() {
                       : "text-foreground"
                   }`}
                 >
+                  {opt.toLocaleString()}
+                </Text>
+              </Button>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Run report retention */}
+      <View class="flex-col gap-1.5 rounded border border-border bg-background/40 p-3">
+        <View class="flex-row items-center justify-between">
+          <Text class="text-xs font-semibold text-foreground">Run Reports to Keep</Text>
+          <Text testID="database-report-limit-label" class="text-[11px] font-mono text-primary font-semibold">
+            {`${testing.reportLimit().toLocaleString()} runs`}
+          </Text>
+        </View>
+        <Text class="text-[11px] text-muted-foreground">
+          Older reports of collection runs and scenarios are deleted with their steps after each run.
+        </Text>
+        <View class="flex-row items-center gap-1.5 pt-1">
+          {REPORT_LIMIT_OPTIONS.map((opt) => {
+            const selected = () => testing.reportLimit() === opt;
+            return (
+              <Button
+                testID={`database-report-limit-${opt}`}
+                selected={selected()}
+                disabled={activeBusy()}
+                onPress={() => {
+                  testing.setReportLimit(opt);
+                  void refreshStatus();
+                }}
+                class={`flex-1 items-center justify-center rounded border py-1 ${
+                  selected() ? "border-primary bg-primary/15" : "border-border bg-secondary hover:bg-accent"
+                }`}
+              >
+                <Text class={`text-[11px] font-mono ${selected() ? "text-primary font-semibold" : "text-foreground"}`}>
                   {opt.toLocaleString()}
                 </Text>
               </Button>
