@@ -9,10 +9,12 @@
 import { ErrorBoundary, keymap, mount, Text, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { ConsoleDrawer, StatusBar } from "./src/components/ConsoleDrawer";
+import { CookieManager } from "./src/components/CookieManager";
 import { Modals } from "./src/components/Modals";
 import { RequestBuilder } from "./src/components/RequestBuilder";
 import { ResponseViewer } from "./src/components/ResponseViewer";
 import { ScopeInspector } from "./src/components/ScopeInspector";
+import { SettingsPanel } from "./src/components/SettingsPanel";
 import { Sidebar } from "./src/components/Sidebar";
 import { TabBar } from "./src/components/TabBar";
 import { TopBar } from "./src/components/TopBar";
@@ -21,13 +23,20 @@ import { WebSocketMessagesViewer } from "./src/components/WebSocketMessagesViewe
 import { AppButton, ToastBanner, Visible } from "./src/components/ui";
 import { setupSingleInstanceLifecycle } from "./src/desktop/singleInstance";
 import { setupSystemTray } from "./src/desktop/tray";
+import { createNetworkStore, NetworkContext } from "./src/net";
 import { createWorkspaceStore } from "./src/state/workspace";
 import { WorkspaceContext } from "./src/types/contracts";
 import { isWebSocketDraft } from "./src/types/models";
 import { createUpdaterStore, UpdaterContext } from "./src/updater";
 
 function WorkspaceShell() {
-  const ws = createWorkspaceStore();
+  const ws = createWorkspaceStore(undefined, {
+    resolveFetch: () => network.fetchImpl(),
+    cookieHeaderFor: (url) => network.cookieHeaderFor(url),
+  });
+  const network = createNetworkStore({
+    onNotify: (text, kind) => ws.showToast(text, kind),
+  });
   const updater = createUpdaterStore({
     onNotify: (text, kind) => ws.showToast(text, kind),
   });
@@ -51,6 +60,7 @@ function WorkspaceShell() {
   keymap.bind(
     {
       "mod+enter": () => {
+        if (ws.mainView().kind !== "request") return;
         const tab = ws.activeTab();
         if (isWebSocketDraft(tab.draft)) {
           if (tab.wsRuntime.status === "connected") {
@@ -85,6 +95,7 @@ function WorkspaceShell() {
 
   return (
     <UpdaterContext.Provider value={updater}>
+      <NetworkContext.Provider value={network}>
       <WorkspaceContext.Provider value={ws}>
       <View
         testID="rustman-root"
@@ -107,7 +118,7 @@ function WorkspaceShell() {
                 <TabBar />
                 <View class="flex-col flex-1">
                   <Visible
-                    when={ws.scopeInspector() === null}
+                    when={ws.mainView().kind === "request"}
                     testID="workspace-request-pane"
                     class="flex-col flex-1"
                   >
@@ -135,11 +146,25 @@ function WorkspaceShell() {
                     </ResizablePanelGroup>
                   </Visible>
                   <Visible
-                    when={ws.scopeInspector() !== null}
+                    when={ws.mainView().kind === "scope"}
                     testID="workspace-scope-inspector-pane"
                     class="flex-col flex-1"
                   >
                     <ScopeInspector />
+                  </Visible>
+                  <Visible
+                    when={ws.mainView().kind === "cookies"}
+                    testID="workspace-cookies-pane"
+                    class="flex-col flex-1"
+                  >
+                    <CookieManager />
+                  </Visible>
+                  <Visible
+                    when={ws.mainView().kind === "settings"}
+                    testID="workspace-settings-pane"
+                    class="flex-col flex-1"
+                  >
+                    <SettingsPanel />
                   </Visible>
                 </View>
               </View>
@@ -164,6 +189,7 @@ function WorkspaceShell() {
         <ToastBanner />
       </View>
       </WorkspaceContext.Provider>
+      </NetworkContext.Provider>
     </UpdaterContext.Provider>
   );
 }

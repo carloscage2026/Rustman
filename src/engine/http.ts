@@ -6,6 +6,7 @@ import type {
   ResponseHeader,
 } from "../types/models";
 import { mergeCookieHeaderValue, parseSetCookieHeaders } from "./format";
+import type { TimedResponse } from "./transport";
 import { appendQueryParamToUrl, normalizeRequestUrl } from "./url";
 import {
   findUnresolvedVariables,
@@ -469,6 +470,7 @@ export async function executeHttpRequest(
       }
     }
     const cookies = parseSetCookieHeaders(rawSetCookies);
+    const timings = (resp as Response & TimedResponse).timings;
 
     return {
       ok: true,
@@ -487,6 +489,7 @@ export async function executeHttpRequest(
         cookies,
         bodyText,
         timestamp: Date.now(),
+        ...(timings ? { timings } : {}),
       },
     };
   } catch (err) {

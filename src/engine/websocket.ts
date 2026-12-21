@@ -358,6 +358,29 @@ export function validateWebSocketUrl(url: string): string | null {
   }
 }
 
+/**
+ * Adds a cookie jar's `Cookie` header value to handshake headers: the
+ * request's own cookies first, then the jar's cookies it does not name.
+ */
+export function appendJarCookies(headers: Record<string, string>, jarCookies: string): void {
+  const jarPairs = jarCookies
+    .split(";")
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  if (jarPairs.length === 0) return;
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === "cookie");
+  const explicit = key ? headers[key] : "";
+  const parts = explicit
+    .split(";")
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  const named = new Set(parts.map((p) => p.split("=")[0].trim()));
+  for (const pair of jarPairs) {
+    if (!named.has(pair.split("=")[0].trim())) parts.push(pair);
+  }
+  headers[key ?? "Cookie"] = parts.join("; ");
+}
+
 export function prepareWebSocketHandshake(
   draft: RequestDraft,
   variables: Record<string, string> = {},

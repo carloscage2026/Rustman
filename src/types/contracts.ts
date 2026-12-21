@@ -23,6 +23,7 @@ import type {
   HistoryEntry,
   ImportModalMode,
   KeyValueRow,
+  MainView,
   PersistedSessionTab,
   PersistedWorkspaceState,
   PromptModalData,
@@ -113,6 +114,8 @@ export interface WorkspaceStore {
   activeVariables(): Record<string, string>;
   resolvedVariablesForActiveTab(): Record<string, string>;
   globals(): EnvVariable[];
+  /** The main area's view; `scopeInspector()` is its target while it shows a scope. */
+  mainView(): MainView;
   scopeInspector(): ScopeInspectorTarget | null;
   consoleOpen(): boolean;
   consoleEntries(): ConsoleEntry[];
@@ -240,6 +243,9 @@ export interface WorkspaceStore {
   ): void;
   openScopeInspector(target: ScopeInspectorTarget): void;
   closeScopeInspector(): void;
+  openMainView(view: MainView): void;
+  /** Shows the active request again. */
+  showRequestView(): void;
 
   // Console Drawer actions
   toggleConsole(): void;

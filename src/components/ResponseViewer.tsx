@@ -21,7 +21,7 @@ import {
   upsertCookieRows,
 } from "../engine";
 import { useWorkspace } from "../types/contracts";
-import type { RequestErrorKind } from "../types/models";
+import type { HttpTimingBreakdown, RequestErrorKind } from "../types/models";
 import { createKeyValueRow } from "../types/models";
 import { BodyDocumentViewer } from "./BodyDocumentViewer";
 import { useBodyDocument } from "./bodyDocuments";
@@ -55,6 +55,42 @@ function defaultTabBodyViewState(responseStamp: number): TabBodyViewState {
     activeMatchIndex: 0,
   };
 }
+
+function phase(ms: number | null, reused: boolean): string {
+  if (ms !== null) return formatDuration(ms);
+  return reused ? "reused" : "—";
+}
+
+const TIMING_FIELDS: {
+  key: string;
+  label: string;
+  value: (t: HttpTimingBreakdown | null, sizeBytes: number) => string;
+}[] = [
+  { key: "dns", label: "DNS", value: (t) => (t ? phase(t.dnsMs, t.reusedConnection) : "") },
+  {
+    key: "connect",
+    label: "Connect",
+    value: (t) => (t ? phase(t.connectMs, t.reusedConnection) : ""),
+  },
+  { key: "ttfb", label: "Waiting", value: (t) => (t ? formatDuration(t.ttfbMs) : "") },
+  { key: "download", label: "Download", value: (t) => (t ? formatDuration(t.downloadMs) : "") },
+  { key: "protocol", label: "Protocol", value: (t) => t?.httpVersion ?? "" },
+  {
+    key: "received",
+    label: "Received",
+    value: (t, sizeBytes) =>
+      t
+        ? t.wireBytes !== sizeBytes
+          ? `${formatByteSize(t.wireBytes)} → ${formatByteSize(sizeBytes)}`
+          : formatByteSize(t.wireBytes)
+        : "",
+  },
+  {
+    key: "redirects",
+    label: "Redirects",
+    value: (t) => (t ? String(t.redirects.length) : ""),
+  },
+];
 
 function errorKindLabel(kind: RequestErrorKind | undefined): string {
   switch (kind) {
@@ -105,6 +141,9 @@ export function ResponseViewer() {
     });
     return `${d.method} ${resolved || "(no URL)"}`;
   });
+
+  const timings = computed(() => resp()?.timings ?? null);
+  const timingOpen = signal(false);
 
   const testResults = computed(() => tab().testResults ?? []);
   const scriptErrors = computed(() => tab().scriptErrors ?? []);
@@ -725,9 +764,40 @@ export function ResponseViewer() {
               {formatByteSize(resp()?.sizeBytes ?? 0)}
             </Text>
           </View>
+
+          <AppButton
+            testID="res-meta-timing-btn"
+            label={timingOpen() ? "Hide Timing" : "Timing"}
+            variant="ghost"
+            size="xs"
+            class={timings() ? "" : "hidden"}
+            onPress={() => timingOpen.update((open) => !open)}
+          />
         </View>
+
       </View>
 
+      {/* Timing breakdown of Rustman's HTTP engine */}
+      <View
+        testID="res-timing-breakdown"
+        class={
+          hasResponse() && timings() && timingOpen()
+            ? "flex-row flex-wrap items-center gap-1.5 py-1.5"
+            : "hidden"
+        }
+      >
+        {TIMING_FIELDS.map((field) => (
+          <View class="flex-row items-center gap-1 rounded border border-border bg-muted/40 px-2 py-0.5">
+            <Text class="text-[10px] uppercase text-muted-foreground">{field.label}</Text>
+            <Text
+              testID={`res-timing-${field.key}`}
+              class="font-mono text-[11px] text-foreground"
+            >
+              {field.value(timings(), resp()?.sizeBytes ?? 0)}
+            </Text>
+          </View>
+        ))}
+      </View>
       {/* Secondary Action Toolbar (when response present) */}
       <View
         class={

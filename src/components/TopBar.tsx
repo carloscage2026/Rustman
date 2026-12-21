@@ -329,11 +329,27 @@ export function TopBar() {
         <View class="w-px h-5 bg-border mx-0.5" />
 
         <AppButton
+          testID="topbar-cookies-btn"
+          label="Cookies"
+          variant="ghost"
+          size="xs"
+          onPress={() => ws.openMainView({ kind: "cookies" })}
+        />
+
+        <AppButton
           testID="topbar-database-btn"
           label="Storage"
           variant="ghost"
           size="xs"
           onPress={() => ws.openDatabaseModal()}
+        />
+
+        <AppButton
+          testID="topbar-settings-btn"
+          label="Settings"
+          variant="ghost"
+          size="xs"
+          onPress={() => ws.openMainView({ kind: "settings" })}
         />
 
         <Button

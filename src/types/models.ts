@@ -230,6 +230,15 @@ export type ScopeInspectorTarget =
   | { kind: "collection"; collectionId: string }
   | { kind: "folder"; collectionId: string; folderId: string };
 
+/** What the main area shows instead of (or as) the active request. */
+export type MainView =
+  | { kind: "request" }
+  | { kind: "scope"; target: ScopeInspectorTarget }
+  | { kind: "cookies" }
+  | { kind: "settings" };
+
+export const REQUEST_VIEW: MainView = { kind: "request" };
+
 export interface RequestDraft {
   name: string;
   protocol?: RequestProtocol;
@@ -263,6 +272,27 @@ export interface ParsedCookie {
   raw: string;
 }
 
+/** Phases of an exchange, as Rustman's HTTP engine measured them (in ms). */
+export interface HttpTimingBreakdown {
+  /** Name resolution of a new connection; `null`: none (pooled connection or IP address). */
+  dnsMs: number | null;
+  /** TCP, TLS and proxy setup of a new connection, after DNS; `null`: pooled connection. */
+  connectMs: number | null;
+  /** Sending the request and waiting for the response headers. */
+  ttfbMs: number;
+  /** Reading the body. */
+  downloadMs: number;
+  /** The whole exchange, redirects included. */
+  totalMs: number;
+  reusedConnection: boolean;
+  /** `HTTP/1.1`, `HTTP/2`, ... */
+  httpVersion: string;
+  /** Body bytes as received, before `Content-Encoding` decoding. */
+  wireBytes: number;
+  /** Redirects followed: each status and the URL that answered with it. */
+  redirects: { status: number; url: string }[];
+}
+
 export interface HttpResponseData {
   status: number;
   statusText: string;
@@ -276,6 +306,8 @@ export interface HttpResponseData {
   cookies: ParsedCookie[];
   bodyText: string;
   timestamp: number;
+  /** Present when the request went through Rustman's HTTP engine. */
+  timings?: HttpTimingBreakdown;
 }
 
 export type RequestErrorKind =

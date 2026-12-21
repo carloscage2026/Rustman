@@ -4,6 +4,7 @@ mod actor;
 mod body;
 mod db;
 mod error;
+mod http;
 mod repo;
 mod schema;
 mod types;
@@ -390,6 +391,7 @@ fn register(registry: &mut Registry) {
     registry
         .module::<SqliteStore>()
         .module::<body::js::BodyFormat>()
+        .module::<http::js::HttpEngine>()
         .class::<body::js::BodyDocument>();
 }
 

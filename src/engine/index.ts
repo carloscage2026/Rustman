@@ -67,6 +67,7 @@ export {
   MAX_WS_CLOSE_REASON_BYTES,
   MAX_WS_PAYLOAD_BYTES,
   WebSocketSession,
+  appendJarCookies,
   bytesToBase64,
   bytesToHex,
   decodeBase64Bytes,

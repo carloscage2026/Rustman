@@ -9,6 +9,7 @@ import {
   generateCurlCommand,
   createExecutionContext,
   hasScopeMutations,
+  appendJarCookies,
   openWebSocketSession,
   parseCurlCommand,
   parseQueryParamsFromUrl,
@@ -61,6 +62,7 @@ import type {
   HistoryEntry,
   ImportModalMode,
   KeyValueRow,
+  MainView,
   PersistedSessionTab,
   PersistedWorkspaceState,
   PromptModalData,
@@ -79,6 +81,7 @@ import type {
 } from "../types/models";
 import {
   DEFAULT_HISTORY_LIMIT,
+  REQUEST_VIEW,
   cloneRequestDraft,
   createBlankRequestDraft,
   createBlankWebSocketDraft,
@@ -108,6 +111,10 @@ export interface WorkspaceStoreOptions {
   defaultHistoryLimit?: number;
   /** Optional WebSocket connect override for deterministic testing. */
   wsConnectImpl?: WebSocketConnectFn;
+  /** The fetch of manual sends and their scripts' `pm.sendRequest` (default: NSH's fetch). */
+  resolveFetch?: () => typeof fetch | undefined;
+  /** Cookies of the HTTP engine's workspace jar for a WebSocket URL, added to the handshake. */
+  cookieHeaderFor?: (url: string) => Promise<string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -785,7 +792,11 @@ export function createWorkspaceStore(
   const environments = signal<Environment[]>(seedEnvs);
   const activeEnvId = signal<string | null>(seedEnvs[0]?.id ?? null);
   const globals = signal<EnvVariable[]>([]);
-  const scopeInspector = signal<ScopeInspectorTarget | null>(null);
+  const mainView = signal<MainView>(REQUEST_VIEW);
+  const scopeInspector = computed<ScopeInspectorTarget | null>(() => {
+    const view = mainView();
+    return view.kind === "scope" ? view.target : null;
+  });
   const consoleOpen = signal(false);
   const consoleEntries = signal<ConsoleEntry[]>([]);
   const consoleUnreadErrors = signal(0);
@@ -1124,6 +1135,7 @@ export function createWorkspaceStore(
     activeVariables,
     resolvedVariablesForActiveTab,
     globals,
+    mainView,
     scopeInspector,
     consoleOpen,
     consoleEntries,
@@ -1153,7 +1165,7 @@ export function createWorkspaceStore(
       batch(() => {
         tabs.update((list) => [...list, t]);
         activeTabId.set(t.id);
-        scopeInspector.set(null);
+        mainView.set(REQUEST_VIEW);
       });
       scheduleSessionSave();
       return t.id;
@@ -1164,7 +1176,7 @@ export function createWorkspaceStore(
       batch(() => {
         tabs.update((list) => [...list, t]);
         activeTabId.set(t.id);
-        scopeInspector.set(null);
+        mainView.set(REQUEST_VIEW);
       });
       scheduleSessionSave();
       return t.id;
@@ -1175,7 +1187,7 @@ export function createWorkspaceStore(
         const changed = activeTabId() !== tabId;
         batch(() => {
           activeTabId.set(tabId);
-          scopeInspector.set(null);
+          mainView.set(REQUEST_VIEW);
         });
         if (changed) {
           scheduleSessionSave();
@@ -1333,6 +1345,7 @@ export function createWorkspaceStore(
       try {
         execOut = await executeRequestWithScripts({
           ...prepared.options,
+          fetchImpl: options?.resolveFetch?.(),
           signal: ctrl.signal,
           onConsoleEntry: (entry) => appendConsoleEntry(entry),
           onConsoleClear: () => clearConsole(),
@@ -1564,6 +1577,12 @@ export function createWorkspaceStore(
       }
 
       const resolvedUrl = prepared.resolvedUrl;
+      if (options?.cookieHeaderFor) {
+        const jarCookies = await options.cookieHeaderFor(resolvedUrl).catch(() => "");
+        // The tab may have reconnected or closed meanwhile.
+        if (wsSeqByTab.get(tabId) !== seq || !tabs().some((t) => t.id === tabId)) return;
+        appendJarCookies(prepared.headers, jarCookies);
+      }
       const headerSummary = Object.entries(prepared.headers)
         .map(([k, v]) => `${k}: ${v}`)
         .join("\n");
@@ -1968,7 +1987,7 @@ export function createWorkspaceStore(
           sidebarExpandedIds.set(nextExpanded);
         }
         if (scopeInspector()?.collectionId === collectionId) {
-          scopeInspector.set(null);
+          mainView.set(REQUEST_VIEW);
         }
         tabs.update((list) =>
           list.map((t) =>
@@ -2115,7 +2134,7 @@ export function createWorkspaceStore(
             insp.collectionId === collectionId &&
             removedFolders.has(insp.folderId)
           ) {
-            scopeInspector.set(null);
+            mainView.set(REQUEST_VIEW);
           }
           tabs.update((list) =>
             list.map((t) => {
@@ -2467,7 +2486,7 @@ export function createWorkspaceStore(
         const changed = activeTabId() !== existing.id;
         batch(() => {
           activeTabId.set(existing.id);
-          scopeInspector.set(null);
+          mainView.set(REQUEST_VIEW);
         });
         if (changed) scheduleSessionSave();
         return;
@@ -2480,7 +2499,7 @@ export function createWorkspaceStore(
       batch(() => {
         tabs.update((list) => [...list, next]);
         activeTabId.set(next.id);
-        scopeInspector.set(null);
+        mainView.set(REQUEST_VIEW);
       });
       scheduleSessionSave();
     },
@@ -2733,11 +2752,19 @@ export function createWorkspaceStore(
     },
 
     openScopeInspector(target: ScopeInspectorTarget): void {
-      scopeInspector.set(target);
+      mainView.set({ kind: "scope", target });
     },
 
     closeScopeInspector(): void {
-      scopeInspector.set(null);
+      if (mainView().kind === "scope") mainView.set(REQUEST_VIEW);
+    },
+
+    openMainView(view: MainView): void {
+      mainView.set(view);
+    },
+
+    showRequestView(): void {
+      mainView.set(REQUEST_VIEW);
     },
 
     // -----------------------------------------------------------------------

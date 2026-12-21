@@ -18,6 +18,8 @@ Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS eng
   - `Raw` (`JSON`, `Text`, `XML`, `HTML`) with **Beautify** and **Minify** JSON actions and inline syntax validation
   - `x-www-form-urlencoded`
   - `form-data` (multipart text fields + native file picker attachments via `Picker.pickFiles`)
+- **Rustman HTTP Engine (default):** Requests run on the Rust extension's own engine (`reqwest` on a dedicated `tokio` runtime, rustls with the system trust store, HTTP/1.1 and HTTP/2, system proxies), so they behave the same on macOS and Windows. Redirects are followed hop by hop and checked against `capabilities.network`; gzip, deflate and br bodies are decoded while `Content-Encoding` stays visible; bodies are capped at 100 MiB; and the response bar's **Timing** button shows DNS, Connect, Waiting, Download, protocol and received bytes. **Settings → HTTP engine** switches back to the system network stack (NSURLSession on macOS).
+- **Cookie Manager:** Cookies that responses set are kept in the engine's workspace jar (saved as `http-cookies`), sent on later requests and WebSocket handshakes, and listed by domain in the Top Bar's **Cookies** view, where they can be added, deleted or cleared.
 - **Execution Controls & Metrics:** Configurable timeout (`AbortSignal.timeout`), in-flight cancellation (`AbortController`), Follow Redirects toggle (`follow` vs `manual`), accurate latency (`ms`/`s`), UTF-8 byte size, status badge, final redirected URL, response headers, and comma-safe `Set-Cookie` parsing.
 - **Response Viewer:** Syntax-colored **Pretty** JSON/XML viewer (selectable text with Word Wrap toggle), **Raw**, **Headers** (with copy), **Cookies** (Name, Value, Domain/Path, Expires/Max-Age, Flags), and one-click Copy Body / Copy Headers.
 - **Variables & Interpolation:** Recursive `{{variable}}` interpolation across URL, Params, Headers, Auth, and Body with live resolved-URL preview and unresolved-variable warnings.
@@ -56,6 +58,7 @@ Rustman/
 ├── App.tsx                                # Root workspace shell, tray registration, split panes & keymap bindings
 ├── App.test.tsx                           # End-to-end workspace smoke test (headless & macOS)
 ├── nsh.json                               # NSH app manifest, icon, dark/light theme & capabilities
+├── ext/rustman-native/src/http/           # Rust HTTP engine: transport, cookie jars, body decoding, timings
 ├── tsconfig.json                          # Extends generated .nsh/tsconfig.json
 └── src/
     ├── desktop/
@@ -63,8 +66,13 @@ Rustman/
     ├── types/
     │   ├── models.ts                      # Domain models & immutable clone/factory helpers
     │   └── contracts.ts                   # StoreAdapter, WorkspaceStore & WorkspaceContext
+    ├── net/
+    │   └── networkStore.ts                # HTTP engine preference & persisted workspace cookie jar
     ├── engine/
     │   ├── http.ts                        # Native CORS-free fetch execution, auth, body, timeout
+    │   ├── transport.ts                   # Fetch adapters: Rustman HTTP engine & system stack
+    │   ├── requestExecution.ts            # Headless request preparation & run variable threading
+    │   ├── collectionTree.ts              # Scope chains, request lookup & collection run order
     │   ├── variables.ts                   # {{variable}} map, interpolation & unresolved checks
     │   ├── url.ts                         # Bidirectional URL <-> Query Params sync
     │   ├── curl.ts                        # Shell-aware cURL importer & exporter
@@ -86,6 +94,8 @@ Rustman/
         ├── RequestBuilder.tsx             # Method/URL bar, Params, Auth, Headers, Body & Settings
         ├── ResponseViewer.tsx             # Status/metrics bar, Pretty/Raw/Headers/Cookies tabs
         ├── Modals.tsx                     # Import, Save Request, Export & Prompt modals
+        ├── CookieManager.tsx              # Workspace cookie jar viewer & editor
+        ├── SettingsPanel.tsx              # App-wide settings (HTTP engine)
         ├── RequestResponse.test.tsx       # 6 Request/Response UI integration tests
         └── SidebarModals.test.tsx         # 5 TopBar/Sidebar/Modals UI integration tests
 ```
