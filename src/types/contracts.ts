@@ -5,6 +5,7 @@
  */
 
 import { context } from "nsh";
+import type { VariableMutationsBundle } from "../engine/scriptRunner";
 import type { MigrationExecutionResult } from "./migration";
 import type {
   Collection,
@@ -149,6 +150,15 @@ export interface WorkspaceStore {
   // HTTP Execution
   sendActiveRequest(): Promise<void>;
   cancelActiveRequest(): void;
+  /**
+   * Applies scripts' variable writes to the globals, a collection and an
+   * environment, and persists them. Writes to a scope without a target are
+   * dropped.
+   */
+  commitVariableMutations(
+    mutations: VariableMutationsBundle,
+    target: { collectionId: string | null; environmentId: string | null },
+  ): void;
 
   // WebSocket Execution
   connectActiveWebSocket(): Promise<void>;

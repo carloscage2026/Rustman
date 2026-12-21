@@ -7,17 +7,25 @@ import {
   encodeWebSocketPayload,
   executeRequestWithScripts,
   generateCurlCommand,
+  createExecutionContext,
   hasScopeMutations,
   openWebSocketSession,
   parseCurlCommand,
   parseQueryParamsFromUrl,
+  prepareRequestExecution,
   prepareWebSocketHandshake,
 } from "../engine";
 import type {
-  ScriptChainEntry,
+  ExecuteWithScriptsResult,
+  VariableMutationsBundle,
   WebSocketConnectFn,
   WebSocketSession,
 } from "../engine";
+import {
+  findRequestLocationInCollection,
+  hasFolderId,
+  resolveRequestScopeChain,
+} from "../engine/collectionTree";
 import {
   createDefaultWorkspaceRepository,
   createLegacyAdapterWorkspaceRepository,
@@ -143,78 +151,6 @@ function createInitialTabFromCollections(collections: Collection[]): RequestTab 
     method: "GET",
     url: "",
   });
-}
-
-function hasFolderId(folders: CollectionFolder[], folderId: string): boolean {
-  for (const folder of folders) {
-    if (folder.id === folderId) return true;
-    if (hasFolderId(folder.folders, folderId)) return true;
-  }
-  return false;
-}
-
-function findFolderAncestorPath(
-  folders: CollectionFolder[],
-  targetFolderId: string,
-  trail: CollectionFolder[] = [],
-): CollectionFolder[] | null {
-  for (const folder of folders) {
-    const nextTrail = [...trail, folder];
-    if (folder.id === targetFolderId) return nextTrail;
-    const found = findFolderAncestorPath(folder.folders, targetFolderId, nextTrail);
-    if (found) return found;
-  }
-  return null;
-}
-
-function findRequestAncestorPath(
-  folders: CollectionFolder[],
-  targetRequestId: string,
-  trail: CollectionFolder[] = [],
-): CollectionFolder[] | null {
-  for (const folder of folders) {
-    const nextTrail = [...trail, folder];
-    if (folder.requests.some((r) => r.id === targetRequestId)) return nextTrail;
-    const found = findRequestAncestorPath(folder.folders, targetRequestId, nextTrail);
-    if (found) return found;
-  }
-  return null;
-}
-
-export interface ResolvedScopeChain {
-  collection: Collection | null;
-  ancestorFolders: CollectionFolder[];
-}
-
-export function resolveRequestScopeChain(
-  collections: Collection[],
-  collectionId: string | null,
-  folderId: string | null,
-  savedRequestId: string | null,
-): ResolvedScopeChain {
-  if (!collectionId) {
-    return { collection: null, ancestorFolders: [] };
-  }
-  const col = collections.find((c) => c.id === collectionId) ?? null;
-  if (!col) {
-    return { collection: null, ancestorFolders: [] };
-  }
-  if (folderId) {
-    const byFolder = findFolderAncestorPath(col.folders, folderId);
-    if (byFolder) {
-      return { collection: col, ancestorFolders: byFolder };
-    }
-  }
-  if (savedRequestId) {
-    if (col.requests.some((r) => r.id === savedRequestId)) {
-      return { collection: col, ancestorFolders: [] };
-    }
-    const byReq = findRequestAncestorPath(col.folders, savedRequestId);
-    if (byReq) {
-      return { collection: col, ancestorFolders: byReq };
-    }
-  }
-  return { collection: col, ancestorFolders: [] };
 }
 
 function updateFolderInTree(
@@ -553,52 +489,6 @@ function findFolderLocationInTree(
   return null;
 }
 
-function findRequestLocationInFolders(
-  folders: CollectionFolder[],
-  targetRequestId: string,
-): {
-  folderId: string;
-  item: CollectionRequestItem;
-  sortOrder: number;
-  siblings: CollectionRequestItem[];
-} | null {
-  for (const f of folders) {
-    const idx = f.requests.findIndex((r) => r.id === targetRequestId);
-    if (idx >= 0) {
-      return {
-        folderId: f.id,
-        item: f.requests[idx],
-        sortOrder: idx,
-        siblings: f.requests,
-      };
-    }
-    const nested = findRequestLocationInFolders(f.folders, targetRequestId);
-    if (nested) return nested;
-  }
-  return null;
-}
-
-function findRequestLocationInCollection(
-  col: Collection,
-  targetRequestId: string,
-): {
-  folderId: string | null;
-  item: CollectionRequestItem;
-  sortOrder: number;
-  siblings: CollectionRequestItem[];
-} | null {
-  const rootIdx = col.requests.findIndex((r) => r.id === targetRequestId);
-  if (rootIdx >= 0) {
-    return {
-      folderId: null,
-      item: col.requests[rootIdx],
-      sortOrder: rootIdx,
-      siblings: col.requests,
-    };
-  }
-  return findRequestLocationInFolders(col.folders, targetRequestId);
-}
-
 function hasRequestIdInCollection(col: Collection, requestId: string): boolean {
   return findRequestLocationInCollection(col, requestId) !== null;
 }
@@ -850,6 +740,8 @@ function errorStatusLabel(error: RequestExecutionError): string {
       return "Invalid URL";
     case "network":
       return "Network Error";
+    case "skipped":
+      return "Skipped";
     default:
       return "Error";
   }
@@ -1083,6 +975,53 @@ export function createWorkspaceStore(
       draft: updater(tab.draft),
     }));
     scheduleSessionSave();
+  }
+
+  /**
+   * Applies scripts' variable writes to the globals, one collection and one
+   * environment, and persists each changed scope. Writes to a scope without a
+   * target (no collection, no environment, or one deleted meanwhile) are
+   * dropped. Callers outside a `batch` use `commitVariableMutations`.
+   */
+  function applyVariableMutations(
+    mutations: VariableMutationsBundle,
+    target: { collectionId: string | null; environmentId: string | null },
+  ): void {
+    const now = Date.now();
+    if (hasScopeMutations(mutations.globals)) {
+      const nextGlobals = applyScopeMutations(globals(), mutations.globals);
+      globals.set(nextGlobals);
+      const snapshot = nextGlobals.map((v) => ({ ...v }));
+      runPersist(() => repo.replaceVariables("global", "", snapshot));
+    }
+    const collectionId = target.collectionId;
+    if (collectionId && hasScopeMutations(mutations.collection)) {
+      const col = collections().find((c) => c.id === collectionId);
+      if (col) {
+        const nextVars = applyScopeMutations(col.variables, mutations.collection);
+        collections.update((list) =>
+          list.map((c) =>
+            c.id === collectionId ? { ...c, variables: nextVars, updatedAt: now } : c,
+          ),
+        );
+        const snapshot = nextVars.map((v) => ({ ...v }));
+        runPersist(() => repo.replaceVariables("collection", collectionId, snapshot));
+      }
+    }
+    const environmentId = target.environmentId;
+    if (environmentId && hasScopeMutations(mutations.environment)) {
+      const env = environments().find((e) => e.id === environmentId);
+      if (env) {
+        const nextVars = applyScopeMutations(env.variables, mutations.environment);
+        environments.update((list) =>
+          list.map((e) =>
+            e.id === environmentId ? { ...e, variables: nextVars, updatedAt: now } : e,
+          ),
+        );
+        const snapshot = nextVars.map((v) => ({ ...v }));
+        runPersist(() => repo.replaceVariables("environment", environmentId, snapshot));
+      }
+    }
   }
 
   function prependHistoryEntry(entry: HistoryEntry): void {
@@ -1363,101 +1302,22 @@ export function createWorkspaceStore(
       const ctrl = new AbortController();
       controllers.set(tabId, ctrl);
       const draftSnapshot = cloneRequestDraft(tab.draft);
-      const scopeChain = resolveRequestScopeChain(
-        collections(),
-        tab.collectionId,
-        tab.folderId,
-        tab.savedRequestId,
-      );
-      const targetCollectionId = scopeChain.collection?.id ?? null;
       const targetEnvId = activeEnvId();
-
-      const preRequestChain: ScriptChainEntry[] = [];
-      const postResponseChain: ScriptChainEntry[] = [];
-
-      if (scopeChain.collection) {
-        const colScripts = ensureScripts(scopeChain.collection.scripts);
-        if (colScripts.preRequest.trim()) {
-          preRequestChain.push({
-            source: {
-              scope: "collection",
-              name: scopeChain.collection.name,
-              phase: "prerequest",
-              scopeId: scopeChain.collection.id,
-            },
-            code: colScripts.preRequest,
-          });
-        }
-        if (colScripts.postResponse.trim()) {
-          postResponseChain.push({
-            source: {
-              scope: "collection",
-              name: scopeChain.collection.name,
-              phase: "test",
-              scopeId: scopeChain.collection.id,
-            },
-            code: colScripts.postResponse,
-          });
-        }
-      }
-
-      for (const folder of scopeChain.ancestorFolders) {
-        const fldScripts = ensureScripts(folder.scripts);
-        if (fldScripts.preRequest.trim()) {
-          preRequestChain.push({
-            source: {
-              scope: "folder",
-              name: folder.name,
-              phase: "prerequest",
-              scopeId: folder.id,
-            },
-            code: fldScripts.preRequest,
-          });
-        }
-        if (fldScripts.postResponse.trim()) {
-          postResponseChain.push({
-            source: {
-              scope: "folder",
-              name: folder.name,
-              phase: "test",
-              scopeId: folder.id,
-            },
-            code: fldScripts.postResponse,
-          });
-        }
-      }
-
-      const reqScripts = ensureScripts(draftSnapshot.scripts);
-      if (reqScripts.preRequest.trim()) {
-        preRequestChain.push({
-          source: {
-            scope: "request",
-            name: draftSnapshot.name || "Untitled Request",
-            phase: "prerequest",
-            scopeId: tab.savedRequestId ?? tab.id,
-          },
-          code: reqScripts.preRequest,
-        });
-      }
-      if (reqScripts.postResponse.trim()) {
-        postResponseChain.push({
-          source: {
-            scope: "request",
-            name: draftSnapshot.name || "Untitled Request",
-            phase: "test",
-            scopeId: tab.savedRequestId ?? tab.id,
-          },
-          code: reqScripts.postResponse,
-        });
-      }
-
-      const globalsSnapshot = globals().map((v) => ({ ...v }));
-      const collectionVarsSnapshot = (scopeChain.collection?.variables ?? []).map(
-        (v) => ({ ...v }),
-      );
-      const envSnapshot = (activeEnvironment()?.variables ?? []).map((v) => ({
-        ...v,
-      }));
+      const prepared = prepareRequestExecution({
+        collections: collections(),
+        link: {
+          collectionId: tab.collectionId,
+          folderId: tab.folderId,
+          requestId: tab.savedRequestId,
+        },
+        draft: draftSnapshot,
+        requestScopeId: tab.savedRequestId ?? tab.id,
+        context: createExecutionContext({
+          globals: globals(),
+          environment: activeEnvironment()?.variables ?? null,
+        }),
+      });
+      const targetCollectionId = prepared.collectionId;
       const startedAt = Date.now();
 
       updateTabById(tabId, (t) => ({
@@ -1469,15 +1329,10 @@ export function createWorkspaceStore(
         scriptErrors: [],
       }));
 
-      let execOut: Awaited<ReturnType<typeof executeRequestWithScripts>>;
+      let execOut: ExecuteWithScriptsResult;
       try {
         execOut = await executeRequestWithScripts({
-          draft: draftSnapshot,
-          preRequestChain,
-          postResponseChain,
-          globals: globalsSnapshot,
-          collectionVariables: collectionVarsSnapshot,
-          environmentVariables: envSnapshot,
+          ...prepared.options,
           signal: ctrl.signal,
           onConsoleEntry: (entry) => appendConsoleEntry(entry),
           onConsoleClear: () => clearConsole(),
@@ -1514,6 +1369,8 @@ export function createWorkspaceStore(
             environment: { set: {}, unset: [], cleared: false },
           },
           finalVariables: {},
+          localVariables: {},
+          control: { skipRequest: false },
         };
       }
 
@@ -1528,44 +1385,12 @@ export function createWorkspaceStore(
 
       const tabStillOpen = tabs().some((t) => t.id === tabId);
       const { httpResult, testResults, scriptErrors, mutations } = execOut;
-      let mutatedGlobals = false;
-      let mutatedCollectionVars = false;
-      let mutatedEnvVars = false;
 
       batch(() => {
-        // Persist variable mutations back to their respective scopes
-        if (hasScopeMutations(mutations.globals)) {
-          globals.update((curr) => applyScopeMutations(curr, mutations.globals));
-          mutatedGlobals = true;
-        }
-        if (targetCollectionId && hasScopeMutations(mutations.collection)) {
-          collections.update((list) =>
-            list.map((c) =>
-              c.id === targetCollectionId
-                ? {
-                    ...c,
-                    variables: applyScopeMutations(c.variables, mutations.collection),
-                    updatedAt: Date.now(),
-                  }
-                : c,
-            ),
-          );
-          mutatedCollectionVars = true;
-        }
-        if (targetEnvId && hasScopeMutations(mutations.environment)) {
-          environments.update((list) =>
-            list.map((e) =>
-              e.id === targetEnvId
-                ? {
-                    ...e,
-                    variables: applyScopeMutations(e.variables, mutations.environment),
-                    updatedAt: Date.now(),
-                  }
-                : e,
-            ),
-          );
-          mutatedEnvVars = true;
-        }
+        applyVariableMutations(mutations, {
+          collectionId: targetCollectionId,
+          environmentId: targetEnvId,
+        });
 
         if (httpResult.ok) {
           if (tabStillOpen) {
@@ -1619,29 +1444,13 @@ export function createWorkspaceStore(
           });
         }
       });
+    },
 
-      if (mutatedGlobals) {
-        const snapshot = globals().map((v) => ({ ...v }));
-        runPersist(() => repo.replaceVariables("global", "", snapshot));
-      }
-      if (mutatedCollectionVars && targetCollectionId) {
-        const updatedCol = collections().find((c) => c.id === targetCollectionId);
-        if (updatedCol) {
-          const snapshot = (updatedCol.variables ?? []).map((v) => ({ ...v }));
-          runPersist(() =>
-            repo.replaceVariables("collection", targetCollectionId, snapshot),
-          );
-        }
-      }
-      if (mutatedEnvVars && targetEnvId) {
-        const updatedEnv = environments().find((e) => e.id === targetEnvId);
-        if (updatedEnv) {
-          const snapshot = updatedEnv.variables.map((v) => ({ ...v }));
-          runPersist(() =>
-            repo.replaceVariables("environment", targetEnvId, snapshot),
-          );
-        }
-      }
+    commitVariableMutations(
+      mutations: VariableMutationsBundle,
+      target: { collectionId: string | null; environmentId: string | null },
+    ): void {
+      batch(() => applyVariableMutations(mutations, target));
     },
 
     cancelActiveRequest(): void {

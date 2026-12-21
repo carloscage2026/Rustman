@@ -649,7 +649,9 @@ type Expr =
   | { type: "Sequence"; exprs: Expr[] }
   | { type: "Member"; obj: Expr; prop: Expr | string; computed: boolean; optional: boolean }
   | { type: "Call"; callee: Expr; args: { spread: boolean; expr: Expr }[]; optional: boolean }
-  | { type: "New"; callee: Expr; args: { spread: boolean; expr: Expr }[] };
+  | { type: "New"; callee: Expr; args: { spread: boolean; expr: Expr }[] }
+  /** A member/call chain with at least one `?.`: a short-circuited link makes the whole chain `undefined`. */
+  | { type: "OptChain"; expr: Expr };
 
 // ---------------------------------------------------------------------------
 // Recursive-Descent Parser
@@ -1343,8 +1345,10 @@ class Parser {
       expr = this.parsePrimary();
     }
 
+    let sawOptional = false;
     while (true) {
       if (this.matchPunct("?.")) {
+        sawOptional = true;
         if (this.isPunct("(")) {
           expr = { type: "Call", callee: expr, args: this.parseArgs(), optional: true };
         } else if (this.matchPunct("[")) {
@@ -1368,7 +1372,7 @@ class Parser {
         break;
       }
     }
-    return expr;
+    return sawOptional ? { type: "OptChain", expr } : expr;
   }
 
   private parsePrimary(): Expr {
@@ -1552,6 +1556,172 @@ class Parser {
 }
 
 // ---------------------------------------------------------------------------
+// Sandbox Guards
+// ---------------------------------------------------------------------------
+//
+// Scripts share the app's realm: the `Array`, `JSON` or `Object.prototype`
+// they see are the app's own. Without guards a script could replace
+// `JSON.parse` or `Array.prototype.map` for the whole app, or reach the
+// `Function` constructor through `fn.constructor` and run code outside the
+// interpreter. NSH's hardened VMs freeze built-in prototypes and disable the
+// `Function` constructors, but development builds are not hardened, so the
+// interpreter enforces both itself:
+// - writes, deletes and the mutating `Object` statics refuse built-ins;
+// - reads that would yield a `Function` constructor yield a stub that throws,
+//   and reads of the real `Object` yield the guarded one.
+
+/** Returned by a short-circuited `?.` link; `OptChain` turns it into `undefined`. */
+const OPTIONAL_SHORT_CIRCUIT: unknown = Object.freeze({ optionalShortCircuit: true });
+
+const PROTECTED_OBJECTS = new WeakSet<object>();
+
+function isObjectLike(value: unknown): value is object {
+  return (typeof value === "object" && value !== null) || typeof value === "function";
+}
+
+function protectObject(value: unknown): void {
+  if (isObjectLike(value)) PROTECTED_OBJECTS.add(value);
+}
+
+/** Protects `value`, the objects its own properties hold and (for functions) their prototypes. */
+function protectDeep(value: unknown, depth = 4): void {
+  if (!isObjectLike(value) || depth < 0 || PROTECTED_OBJECTS.has(value)) return;
+  PROTECTED_OBJECTS.add(value);
+  for (const key of Object.getOwnPropertyNames(value)) {
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (desc && "value" in desc) protectDeep(desc.value, depth - 1);
+  }
+}
+
+function assertMutable(target: unknown, action: string): void {
+  if (isObjectLike(target) && PROTECTED_OBJECTS.has(target)) {
+    throw new TypeError(`${action} on a built-in object is blocked in Rustman script sandbox`);
+  }
+}
+
+const FUNCTION_CONSTRUCTORS = new Set<unknown>([
+  Function,
+  Object.getPrototypeOf(async function () {}).constructor,
+  Object.getPrototypeOf(function* () {}).constructor,
+]);
+
+const BLOCKED_FUNCTION_CONSTRUCTOR = function Function(): never {
+  throw new TypeError("The Function constructor is not available in Rustman script sandbox");
+};
+
+/** Keys whose values let a script define accessors on objects it cannot write. */
+const BLOCKED_READ_KEYS: ReadonlySet<string> = new Set(["__defineGetter__", "__defineSetter__"]);
+
+function sanitizeDescriptor(desc: PropertyDescriptor | undefined): PropertyDescriptor | undefined {
+  if (!desc || !("value" in desc)) return desc;
+  return { ...desc, value: sanitizeRead(desc.value) };
+}
+
+const GUARDED_OBJECT_STATICS: Record<string, unknown> = {
+  defineProperty(target: object, key: PropertyKey, desc: PropertyDescriptor) {
+    assertMutable(target, "Object.defineProperty");
+    return Object.defineProperty(target, key, desc);
+  },
+  defineProperties(target: object, descs: PropertyDescriptorMap) {
+    assertMutable(target, "Object.defineProperties");
+    return Object.defineProperties(target, descs);
+  },
+  assign(target: object, ...sources: unknown[]) {
+    assertMutable(target, "Object.assign");
+    return Object.assign(target, ...sources);
+  },
+  setPrototypeOf(target: object, proto: object | null) {
+    assertMutable(target, "Object.setPrototypeOf");
+    return Object.setPrototypeOf(target, proto);
+  },
+  freeze<T>(target: T): T {
+    assertMutable(target, "Object.freeze");
+    return Object.freeze(target);
+  },
+  seal<T>(target: T): T {
+    assertMutable(target, "Object.seal");
+    return Object.seal(target);
+  },
+  preventExtensions<T>(target: T): T {
+    assertMutable(target, "Object.preventExtensions");
+    return Object.preventExtensions(target);
+  },
+  getOwnPropertyDescriptor(target: object, key: PropertyKey) {
+    return sanitizeDescriptor(Object.getOwnPropertyDescriptor(target, key));
+  },
+  getOwnPropertyDescriptors(target: object) {
+    const all = Object.getOwnPropertyDescriptors(target) as Record<PropertyKey, PropertyDescriptor>;
+    for (const key of Reflect.ownKeys(all)) {
+      all[key as string] = sanitizeDescriptor(all[key as string]) as PropertyDescriptor;
+    }
+    return all;
+  },
+};
+
+/** The `Object` scripts see: the real one with its mutating statics guarded. */
+const SANDBOX_OBJECT: unknown = new Proxy(Object, {
+  get(target, prop, receiver) {
+    if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(GUARDED_OBJECT_STATICS, prop)) {
+      return GUARDED_OBJECT_STATICS[prop];
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+  set() {
+    throw new TypeError("Modifying Object is blocked in Rustman script sandbox");
+  },
+  defineProperty() {
+    throw new TypeError("Modifying Object is blocked in Rustman script sandbox");
+  },
+  deleteProperty() {
+    throw new TypeError("Modifying Object is blocked in Rustman script sandbox");
+  },
+});
+
+function sanitizeRead(value: unknown): unknown {
+  if (typeof value !== "function") return value;
+  if (value === Object) return SANDBOX_OBJECT;
+  if (FUNCTION_CONSTRUCTORS.has(value)) return BLOCKED_FUNCTION_CONSTRUCTOR;
+  return value;
+}
+
+(function protectBuiltins(): void {
+  const constructors: unknown[] = [
+    Object, Function, Array, String, Number, Boolean, Symbol, Date, RegExp,
+    Error, TypeError, RangeError, ReferenceError, SyntaxError, EvalError, URIError,
+    Map, Set, WeakMap, WeakSet, Promise, URL, URLSearchParams,
+    ArrayBuffer, DataView, Uint8Array, Int8Array, Uint16Array, Int16Array,
+    Uint32Array, Int32Array, Float32Array, Float64Array, Uint8ClampedArray,
+    Object.getPrototypeOf(Uint8Array),
+    ...FUNCTION_CONSTRUCTORS,
+  ];
+  for (const ctor of constructors) {
+    protectObject(ctor);
+    if (isObjectLike(ctor)) protectObject((ctor as { prototype?: unknown }).prototype);
+  }
+  for (const ns of [Math, JSON]) protectObject(ns);
+  // Iterator prototypes back for-of, spread and destructuring in the app too.
+  const iteratorProtos = [
+    Object.getPrototypeOf([][Symbol.iterator]()),
+    Object.getPrototypeOf(new Map()[Symbol.iterator]()),
+    Object.getPrototypeOf(new Set()[Symbol.iterator]()),
+    Object.getPrototypeOf(""[Symbol.iterator]()),
+    Object.getPrototypeOf(function* () {}).prototype,
+  ];
+  for (const proto of iteratorProtos) {
+    protectObject(proto);
+    protectObject(Object.getPrototypeOf(proto));
+  }
+  protectObject(SANDBOX_OBJECT);
+  protectObject(BLOCKED_FUNCTION_CONSTRUCTOR);
+  protectObject(OPTIONAL_SHORT_CIRCUIT);
+})();
+
+/** Marks objects shared across scripts (such as the CryptoJS shim) read-only for scripts. */
+export function protectSharedSandboxValue(value: unknown): void {
+  protectDeep(value);
+}
+
+// ---------------------------------------------------------------------------
 // Scope & Execution Context
 // ---------------------------------------------------------------------------
 
@@ -1580,6 +1750,16 @@ class Scope {
   has(name: string): boolean {
     if (this.bindings.has(name)) return true;
     return this.parent ? this.parent.has(name) : false;
+  }
+
+  /** A sibling scope holding copies of `names`: the per-iteration bindings of a `for (let …)` loop. */
+  copyBindings(names: string[]): Scope {
+    const next = new Scope(this.parent, this.isFunctionScope);
+    for (const name of names) {
+      const slot = this.bindings.get(name);
+      if (slot) next.bindings.set(name, { value: slot.value, isConst: slot.isConst });
+    }
+    return next;
   }
 
   get(name: string): unknown {
@@ -1686,6 +1866,20 @@ function hoistDeclarations(stmts: Stmt[], scope: Scope, ctx: ExecContext): void 
     } else if (s.type === "Switch") {
       for (const c of s.cases) hoistDeclarations(c.body, scope, ctx);
     }
+  }
+}
+
+function collectPatternNames(pat: Pattern, out: string[]): void {
+  if (pat.type === "IdPat") {
+    out.push(pat.name);
+  } else if (pat.type === "DefaultPat") {
+    collectPatternNames(pat.left, out);
+  } else if (pat.type === "ArrayPat") {
+    for (const el of pat.elements) if (el) collectPatternNames(el, out);
+    if (pat.rest) collectPatternNames(pat.rest, out);
+  } else if (pat.type === "ObjectPat") {
+    for (const p of pat.props) collectPatternNames(p.value, out);
+    if (pat.rest) collectPatternNames(pat.rest, out);
   }
 }
 
@@ -1801,7 +1995,10 @@ function* bindPattern(
         ? String(yield* evalExpr(p.key as Expr, scope, ctx))
         : (p.key as string);
       usedKeys.add(keyName);
-      yield* bindPattern(p.value, obj[keyName], kind, scope, ctx);
+      if (BLOCKED_READ_KEYS.has(keyName)) {
+        throw new TypeError(`"${keyName}" is not available in Rustman script sandbox`);
+      }
+      yield* bindPattern(p.value, sanitizeRead(obj[keyName]), kind, scope, ctx);
     }
     if (pat.rest) {
       const restObj: Record<string, unknown> = {};
@@ -1878,14 +2075,21 @@ function* execStmt(stmt: Stmt, scope: Scope, ctx: ExecContext): EvalGen<FlowSign
       } while (yield* evalExpr(stmt.test, scope, ctx));
       return undefined;
     case "For": {
-      const loopScope = new Scope(scope, false);
+      let loopScope = new Scope(scope, false);
+      // `let`/`const` bindings get a fresh copy per iteration, so closures
+      // made in the body keep that iteration's values.
+      const perIteration: string[] = [];
       if (stmt.init) {
         if ("type" in stmt.init && stmt.init.type === "VarDecl") {
           yield* execStmt(stmt.init, loopScope, ctx);
+          if (stmt.init.kind !== "var") {
+            for (const d of stmt.init.decls) collectPatternNames(d.id, perIteration);
+          }
         } else {
           yield* evalExpr(stmt.init as Expr, loopScope, ctx);
         }
       }
+      if (perIteration.length > 0) loopScope = loopScope.copyBindings(perIteration);
       while (stmt.test ? Boolean(yield* evalExpr(stmt.test, loopScope, ctx)) : true) {
         ctx.tick();
         const res = yield* execStmt(stmt.body, loopScope, ctx);
@@ -1893,6 +2097,7 @@ function* execStmt(stmt: Stmt, scope: Scope, ctx: ExecContext): EvalGen<FlowSign
           if (res.tag === BREAK_TAG) break;
           if (res.tag === RETURN_TAG) return res;
         }
+        if (perIteration.length > 0) loopScope = loopScope.copyBindings(perIteration);
         if (stmt.update) yield* evalExpr(stmt.update, loopScope, ctx);
       }
       return undefined;
@@ -2076,12 +2281,16 @@ function* assignToExpr(
   }
   if (left.type === "Member") {
     const obj = (yield* evalExpr(left.obj, scope, ctx)) as Record<string, unknown>;
+    if (obj === OPTIONAL_SHORT_CIRCUIT) {
+      throw new SyntaxError("Invalid left-hand side in assignment");
+    }
     const key = left.computed
       ? String(yield* evalExpr(left.prop as Expr, scope, ctx))
       : (left.prop as string);
     if (key === "__proto__" || key === "constructor" || key === "prototype") {
       throw new TypeError(`Modifying "${key}" is blocked in Rustman script sandbox`);
     }
+    assertMutable(obj, `Setting "${key}"`);
     const next = op === "=" ? rightVal : applyCompoundOp(op, obj[key], rightVal);
     obj[key] = next;
     return next;
@@ -2130,16 +2339,22 @@ function* evalMember(
   ctx: ExecContext,
 ): EvalGen<{ obj: unknown; key: string; value: unknown; skipped: boolean }> {
   const obj = yield* evalExpr(expr.obj, scope, ctx);
+  if (obj === OPTIONAL_SHORT_CIRCUIT) {
+    return { obj, key: "", value: OPTIONAL_SHORT_CIRCUIT, skipped: true };
+  }
   if (obj === null || obj === undefined) {
     if (expr.optional) {
-      return { obj, key: "", value: undefined, skipped: true };
+      return { obj, key: "", value: OPTIONAL_SHORT_CIRCUIT, skipped: true };
     }
     throw new TypeError(`Cannot read properties of ${String(obj)}`);
   }
   const key = expr.computed
     ? String(yield* evalExpr(expr.prop as Expr, scope, ctx))
     : (expr.prop as string);
-  const val = (obj as Record<string, unknown>)[key];
+  if (BLOCKED_READ_KEYS.has(key)) {
+    throw new TypeError(`"${key}" is not available in Rustman script sandbox`);
+  }
+  const val = sanitizeRead((obj as Record<string, unknown>)[key]);
   return { obj, key, value: val, skipped: false };
 }
 
@@ -2248,9 +2463,11 @@ function* evalExpr(expr: Expr, scope: Scope, ctx: ExecContext): EvalGen<unknown>
         return typeof (yield* evalExpr(expr.arg, scope, ctx));
       }
       if (expr.op === "delete") {
-        if (expr.arg.type === "Member") {
-          const m = yield* evalMember(expr.arg, scope, ctx);
+        const target = expr.arg.type === "OptChain" ? expr.arg.expr : expr.arg;
+        if (target.type === "Member") {
+          const m = yield* evalMember(target, scope, ctx);
           if (m.skipped) return true;
+          assertMutable(m.obj, `Deleting "${m.key}"`);
           return delete (m.obj as Record<string, unknown>)[m.key];
         }
         return true;
@@ -2280,6 +2497,8 @@ function* evalExpr(expr: Expr, scope: Scope, ctx: ExecContext): EvalGen<unknown>
       }
       if (expr.arg.type === "Member") {
         const m = yield* evalMember(expr.arg, scope, ctx);
+        if (m.skipped) throw new SyntaxError("Invalid update target");
+        assertMutable(m.obj, `Updating "${m.key}"`);
         const prev = Number(m.value);
         const next = prev + delta;
         (m.obj as Record<string, unknown>)[m.key] = next;
@@ -2368,19 +2587,26 @@ function* evalExpr(expr: Expr, scope: Scope, ctx: ExecContext): EvalGen<unknown>
       const m = yield* evalMember(expr, scope, ctx);
       return m.value;
     }
+    case "OptChain": {
+      const v = yield* evalExpr(expr.expr, scope, ctx);
+      return v === OPTIONAL_SHORT_CIRCUIT ? undefined : v;
+    }
     case "Call": {
       let thisArg: unknown = undefined;
       let calleeFn: unknown;
       if (expr.callee.type === "Member") {
         const m = yield* evalMember(expr.callee, scope, ctx);
-        if (m.skipped) return undefined;
+        if (m.skipped) return OPTIONAL_SHORT_CIRCUIT;
         thisArg = m.obj;
         calleeFn = m.value;
       } else {
         calleeFn = yield* evalExpr(expr.callee, scope, ctx);
       }
+      if (calleeFn === OPTIONAL_SHORT_CIRCUIT) {
+        return OPTIONAL_SHORT_CIRCUIT;
+      }
       if (expr.optional && (calleeFn === null || calleeFn === undefined)) {
-        return undefined;
+        return OPTIONAL_SHORT_CIRCUIT;
       }
       if (typeof calleeFn !== "function") {
         throw new TypeError(`${String(calleeFn)} is not a function`);
@@ -2412,6 +2638,28 @@ export interface RunSandboxedOptions {
 
 const DEFAULT_MAX_STEPS = 250_000;
 
+// Scripts run once per request and level, so the same text is parsed again
+// and again during runs. The evaluator never mutates the AST, so parsed
+// programs are shared.
+const AST_CACHE_LIMIT = 64;
+const astCache = new Map<string, Stmt[]>();
+
+function parseProgramCached(code: string): Stmt[] {
+  const hit = astCache.get(code);
+  if (hit) {
+    astCache.delete(code);
+    astCache.set(code, hit);
+    return hit;
+  }
+  const ast = new Parser(code).parseProgram();
+  astCache.set(code, ast);
+  if (astCache.size > AST_CACHE_LIMIT) {
+    const oldest = astCache.keys().next().value;
+    if (oldest !== undefined) astCache.delete(oldest);
+  }
+  return ast;
+}
+
 /**
  * Parses and executes JavaScript code inside an isolated capability-based AST
  * sandbox. Supports top-level `await`, async functions, closures, modern ES
@@ -2420,7 +2668,7 @@ const DEFAULT_MAX_STEPS = 250_000;
 export async function runSandboxedScript(
   options: RunSandboxedOptions,
 ): Promise<unknown> {
-  const ast = new Parser(options.code).parseProgram();
+  const ast = parseProgramCached(options.code);
   const rootScope = new Scope(null, true);
 
   // Inject safe standard JS builtins (never exposes host APIs like process/fetch)
@@ -2428,7 +2676,7 @@ export async function runSandboxedScript(
     undefined,
     NaN,
     Infinity,
-    Object,
+    Object: SANDBOX_OBJECT,
     Array,
     String,
     Number,

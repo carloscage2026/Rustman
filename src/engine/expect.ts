@@ -828,6 +828,30 @@ export function createExpect(): ExpectFunction {
 // Postman `pm.response.to.*` Response Assertion Builder
 // ---------------------------------------------------------------------------
 
+// Every assertion on a response body parses the same text. Assertions only
+// read the parsed value, so each response is parsed once and shared by every
+// script level and assertion. (`pm.response.json()` keeps its own parse per
+// script, because scripts may change the object it returns.)
+const responseJsonCache = new WeakMap<
+  HttpResponseData,
+  { ok: true; value: unknown } | { ok: false; message: string }
+>();
+
+function parseResponseJsonCached(
+  response: HttpResponseData,
+): { ok: true; value: unknown } | { ok: false; message: string } {
+  const hit = responseJsonCache.get(response);
+  if (hit) return hit;
+  let parsed: { ok: true; value: unknown } | { ok: false; message: string };
+  try {
+    parsed = { ok: true, value: JSON.parse(response.bodyText) };
+  } catch (err) {
+    parsed = { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+  responseJsonCache.set(response, parsed);
+  return parsed;
+}
+
 function makeResponseAssertion(response: HttpResponseData, negated = false) {
   function check(cond: boolean, posMsg: string, negMsg: string, expected?: unknown) {
     const passed = negated ? !cond : cond;
@@ -843,13 +867,11 @@ function makeResponseAssertion(response: HttpResponseData, negated = false) {
   }
 
   function parseJsonSafe(): unknown {
-    try {
-      return JSON.parse(response.bodyText);
-    } catch (err) {
-      throw new AssertionError(
-        `expected response body to be valid JSON: ${err instanceof Error ? err.message : String(err)}`,
-      );
+    const parsed = parseResponseJsonCached(response);
+    if (!parsed.ok) {
+      throw new AssertionError(`expected response body to be valid JSON: ${parsed.message}`);
     }
+    return parsed.value;
   }
 
   const have = {
@@ -1017,13 +1039,7 @@ function makeResponseAssertion(response: HttpResponseData, negated = false) {
     get json() {
       const ct = findHeader("content-type") ?? "";
       const isJsonCt = ct.toLowerCase().includes("json");
-      let validJson = false;
-      try {
-        JSON.parse(response.bodyText);
-        validJson = true;
-      } catch {
-        validJson = false;
-      }
+      const validJson = parseResponseJsonCached(response).ok;
       check(
         isJsonCt || validJson,
         "expected response to be JSON",

@@ -106,9 +106,35 @@ export {
 export type {
   ExecuteWithScriptsOptions,
   ExecuteWithScriptsResult,
+  ExecutionControl,
   ScopeMutations,
   ScriptChainEntry,
+  ScriptExecutionInfo,
   VariableMutationsBundle,
 } from "./scriptRunner";
+export {
+  findFolderAncestorPath,
+  findRequestLocationInCollection,
+  flattenRunOrder,
+  hasFolderId,
+  resolveRequestScopeChain,
+} from "./collectionTree";
+export type {
+  RequestLocation,
+  ResolvedScopeChain,
+  RunOrderEntry,
+} from "./collectionTree";
+export {
+  applyMutationsToContext,
+  buildScriptChains,
+  createExecutionContext,
+  prepareRequestExecution,
+} from "./requestExecution";
+export type {
+  PreparedExecutionOptions,
+  PreparedRequestExecution,
+  RequestExecutionContext,
+  RequestExecutionLink,
+} from "./requestExecution";
 export { detectBodyLanguage } from "./bodyLanguage";
 export type { BodyLanguage } from "./bodyLanguage";

@@ -21,7 +21,7 @@ import {
   serializeCookiesToHeader,
   upsertCookieRows,
 } from "../engine";
-import { resolveRequestScopeChain } from "../state/workspace";
+import { resolveRequestScopeChain } from "../engine/collectionTree";
 import { useWorkspace } from "../types/contracts";
 import type {
   ApiKeyLocation,

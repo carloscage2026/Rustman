@@ -7,7 +7,8 @@
  *   Post-response: Collection -> Outer Folder -> ... -> Inner Folder -> Request
  *
  * Security / QuickJS notes:
- * - Scripts execute inside a scoped `AsyncFunction` with host APIs (`process`,
+ * - Scripts run in the AST interpreter of `jsInterpreter.ts` (NSH disables
+ *   `eval` and the `Function` constructors), with host APIs (`process`,
  *   `Storage`, `Clipboard`, `Picker`, `fetch`, `globalThis`) shadowed to
  *   `undefined`.
  * - Async operations (`pm.sendRequest`, `setTimeout`, async `pm.test`) are
@@ -41,11 +42,15 @@ import { CryptoJS } from "./cryptoShim";
 import { createExpect, createResponseToAssertion } from "./expect";
 import type { ExecuteHttpResult } from "./http";
 import { executeHttpRequest } from "./http";
-import { runSandboxedScript } from "./jsInterpreter";
+import { protectSharedSandboxValue, runSandboxedScript } from "./jsInterpreter";
 import { applyQueryParamsToUrl, parseQueryParamsFromUrl } from "./url";
 import { buildEnvVariableMap, interpolateString } from "./variables";
 
 const DEFAULT_SCRIPT_TIMEOUT_MS = 15000;
+
+// Every script gets the same CryptoJS object; one script must not be able to
+// replace its functions for the scripts after it.
+protectSharedSandboxValue(CryptoJS);
 const VALID_METHODS = new Set<string>(HTTP_METHODS);
 
 export interface ScriptChainEntry {
@@ -65,6 +70,32 @@ export interface VariableMutationsBundle {
   environment: ScopeMutations;
 }
 
+export interface ScriptExecutionInfo {
+  /** `pm.info.requestId`: the saved request's id, or the tab id of an unsaved request. */
+  requestId?: string;
+  /** `pm.info.iteration`: 0-based iteration of a run (default 0). */
+  iteration?: number;
+  /** `pm.info.iterationCount` (default 1). */
+  iterationCount?: number;
+  /** Names from the collection down to the request, for `pm.execution.location`. */
+  location?: string[];
+}
+
+export interface ExecutionControl {
+  /**
+   * Set by `pm.execution.setNextRequest` / `postman.setNextRequest`: the name
+   * or id of the request a collection run sends next, or `null` to stop the
+   * run. Absent when no script called it.
+   */
+  nextRequest?: string | null;
+  /**
+   * A pre-request script called `pm.execution.skipRequest()`: the remaining
+   * pre-request scripts, the HTTP request and the post-response scripts did
+   * not run.
+   */
+  skipRequest: boolean;
+}
+
 export interface ExecuteWithScriptsOptions {
   draft: RequestDraft;
   preRequestChain: ScriptChainEntry[];
@@ -72,6 +103,13 @@ export interface ExecuteWithScriptsOptions {
   globals?: EnvVariable[] | Record<string, string>;
   collectionVariables?: EnvVariable[] | Record<string, string>;
   environmentVariables?: EnvVariable[] | Record<string, string>;
+  /** `pm.variables` values carried over from earlier requests of a run. */
+  localVariables?: Record<string, string>;
+  /** The data row of the current iteration (`pm.iterationData`), a layer between environment and local. */
+  iterationData?: Record<string, unknown>;
+  info?: ScriptExecutionInfo;
+  /** Interpreter step budget per script (default 250,000). */
+  maxScriptSteps?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   scriptTimeoutMs?: number;
@@ -86,6 +124,9 @@ export interface ExecuteWithScriptsResult {
   scriptErrors: ScriptErrorEntry[];
   mutations: VariableMutationsBundle;
   finalVariables: Record<string, string>;
+  /** `pm.variables` values after the scripts ran, to carry into the next request of a run. */
+  localVariables: Record<string, string>;
+  control: ExecutionControl;
 }
 
 // ---------------------------------------------------------------------------
@@ -238,24 +279,58 @@ class ScriptVariableContext {
   public readonly globals: TrackedScope;
   public readonly collection: TrackedScope;
   public readonly environment: TrackedScope;
-  public readonly local: Map<string, string> = new Map();
+  public readonly local: Map<string, string>;
+  /** Iteration data as given (JSON rows keep their types), for `pm.iterationData`. */
+  public readonly rawData: Map<string, unknown>;
+  /** Iteration data stringified, for `{{var}}` resolution and `pm.variables`. */
+  public readonly data: Map<string, string>;
 
   constructor(
     globals?: EnvVariable[] | Record<string, string>,
     collection?: EnvVariable[] | Record<string, string>,
     environment?: EnvVariable[] | Record<string, string>,
+    local?: Record<string, string>,
+    iterationData?: Record<string, unknown>,
   ) {
     this.globals = new TrackedScope(coerceToMap(globals));
     this.collection = new TrackedScope(coerceToMap(collection));
     this.environment = new TrackedScope(coerceToMap(environment));
+    this.local = new Map(Object.entries(local ?? {}));
+    this.rawData = new Map(Object.entries(iterationData ?? {}));
+    this.data = new Map();
+    for (const [k, v] of this.rawData) {
+      this.data.set(k, stringifyScriptValue(v));
+    }
   }
 
+  /** All layers merged; narrower scopes win: globals < collection < environment < data < local. */
   mergedRecord(): Record<string, string> {
     return {
       ...this.globals.toObject(),
       ...this.collection.toObject(),
       ...this.environment.toObject(),
+      ...mapToRecord(this.data),
       ...mapToRecord(this.local),
+    };
+  }
+
+  iterationDataApi() {
+    const toObject = (): Record<string, unknown> => {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of this.rawData) out[k] = v;
+      return out;
+    };
+    return {
+      get: (key: string): unknown => this.rawData.get(String(key)),
+      has: (key: string): boolean => this.rawData.has(String(key)),
+      unset: (key: string): void => {
+        const k = String(key);
+        this.rawData.delete(k);
+        this.data.delete(k);
+      },
+      toObject,
+      toJSON: toObject,
+      replaceIn: (template: string) => this.replaceIn(String(template ?? "")),
     };
   }
 
@@ -269,6 +344,7 @@ class ScriptVariableContext {
       get: (key: string): string | undefined => {
         const k = String(key);
         if (this.local.has(k)) return this.local.get(k);
+        if (this.data.has(k)) return this.data.get(k);
         if (this.environment.has(k)) return this.environment.get(k);
         if (this.collection.has(k)) return this.collection.get(k);
         if (this.globals.has(k)) return this.globals.get(k);
@@ -278,6 +354,7 @@ class ScriptVariableContext {
         const k = String(key);
         return (
           this.local.has(k) ||
+          this.data.has(k) ||
           this.environment.has(k) ||
           this.collection.has(k) ||
           this.globals.has(k)
@@ -1017,6 +1094,9 @@ interface RunSingleScriptParams {
   response?: HttpResponseData;
   testResults: TestAssertionResult[];
   scriptErrors: ScriptErrorEntry[];
+  info: ScriptExecutionInfo;
+  control: ExecutionControl;
+  maxSteps?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   timeoutMs: number;
@@ -1090,6 +1170,9 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
     response,
     testResults,
     scriptErrors,
+    info,
+    control,
+    maxSteps,
     signal,
     fetchImpl,
     timeoutMs,
@@ -1104,6 +1187,7 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
   const source = entry.source;
   const pendingAsyncTasks: Promise<unknown>[] = [];
   const activeTimers = new Set<number>();
+  const timerResolvers = new Map<number, () => void>();
 
   const scriptAbortCtrl = new AbortController();
   const onParentAbort = () => scriptAbortCtrl.abort();
@@ -1187,8 +1271,15 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
     }
   }
 
-  pmTest.skip = (_name: string, _fn?: () => unknown): void => {
-    // Skipped test — intentionally no-op
+  pmTest.skip = (name: string, _fn?: () => unknown): void => {
+    testResults.push({
+      id: createId("tst"),
+      name: String(name ?? "Unnamed test"),
+      passed: true,
+      skipped: true,
+      durationMs: 0,
+      source,
+    });
   };
 
   const pmSendRequest = (
@@ -1235,6 +1326,24 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
     return trackTask(task);
   };
 
+  const setNextRequest = (target?: unknown): void => {
+    control.nextRequest =
+      target === null || target === undefined ? null : String(target);
+  };
+  const location = Object.assign([...(info.location ?? [])], {
+    current: source.name,
+  });
+  const pmExecution = {
+    setNextRequest,
+    skipRequest: (): void => {
+      if (source.phase !== "prerequest") {
+        throw new Error("pm.execution.skipRequest() can only be called from a pre-request script.");
+      }
+      control.skipRequest = true;
+    },
+    location,
+  };
+
   const legacyTests: Record<string, unknown> = {};
   const legacyPostman = {
     getEnvironmentVariable: (k: string) => vars.environment.get(k),
@@ -1243,7 +1352,7 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
     getGlobalVariable: (k: string) => vars.globals.get(k),
     setGlobalVariable: (k: string, v: unknown) => vars.globals.set(k, v),
     clearGlobalVariable: (k: string) => vars.globals.unset(k),
-    setNextRequest: () => undefined,
+    setNextRequest,
   };
 
   const replaceIn = (s: string) => vars.replaceIn(s);
@@ -1258,10 +1367,12 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
     info: {
       eventName: source.phase,
       requestName: workingDraft.name,
-      requestId: source.scopeId ?? "",
-      iteration: 0,
-      iterationCount: 1,
+      requestId: info.requestId ?? source.scopeId ?? "",
+      iteration: info.iteration ?? 0,
+      iterationCount: info.iterationCount ?? 1,
     },
+    iterationData: vars.iterationDataApi(),
+    execution: pmExecution,
     expect: expectFn,
     test: pmTest,
     sendRequest: pmSendRequest,
@@ -1284,6 +1395,7 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
     const p = new Promise<void>((resolve) => {
       timerId = setTimeout(() => {
         activeTimers.delete(timerId);
+        timerResolvers.delete(timerId);
         if (!scriptAbortCtrl.signal.aborted) {
           try {
             const ret = fn();
@@ -1304,6 +1416,7 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
         resolve();
       }, clamped);
       activeTimers.add(timerId);
+      timerResolvers.set(timerId, resolve);
     });
     trackTask(p);
     return timerId;
@@ -1313,6 +1426,9 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
     if (activeTimers.has(id)) {
       clearTimeout(id);
       activeTimers.delete(id);
+      // Settle the timer's tracked promise, or the script would wait for its timeout.
+      timerResolvers.get(id)?.();
+      timerResolvers.delete(id);
     }
   };
 
@@ -1335,6 +1451,8 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
     clearTimeout: safeClearTimeout,
     tests: legacyTests,
     postman: legacyPostman,
+    data: vars.iterationDataApi().toObject(),
+    iteration: info.iteration ?? 0,
     request: {
       name: workingDraft.name,
       method: workingDraft.method,
@@ -1362,6 +1480,7 @@ async function runSingleScript(params: RunSingleScriptParams): Promise<void> {
       code: trimmed,
       globals: sandboxGlobals,
       signal: scriptAbortCtrl.signal,
+      ...(maxSteps !== undefined ? { maxSteps } : {}),
     });
 
     const timeoutPromise = new Promise<never>((_, reject) => {
@@ -1442,25 +1561,55 @@ export async function executeRequestWithScripts(
     options.globals,
     options.collectionVariables,
     options.environmentVariables,
+    options.localVariables,
+    options.iterationData,
   );
   const testResults: TestAssertionResult[] = [];
   const scriptErrors: ScriptErrorEntry[] = [];
+  const info: ScriptExecutionInfo = options.info ?? {};
+  const control: ExecutionControl = { skipRequest: false };
 
   // Phase 1: Pre-request script chain (Collection -> Folders -> Request)
   for (const entry of options.preRequestChain) {
-    if (options.signal?.aborted) break;
+    if (options.signal?.aborted || control.skipRequest) break;
     await runSingleScript({
       entry,
       vars,
       workingDraft,
       testResults,
       scriptErrors,
+      info,
+      control,
+      maxSteps: options.maxScriptSteps,
       signal: options.signal,
       fetchImpl: options.fetchImpl,
       timeoutMs,
       onConsoleEntry: options.onConsoleEntry,
       onConsoleClear: options.onConsoleClear,
     });
+  }
+
+  if (control.skipRequest) {
+    const skippedVariables = vars.mergedRecord();
+    return {
+      httpResult: {
+        ok: false,
+        resolvedUrl: interpolateString(workingDraft.url, skippedVariables),
+        error: {
+          kind: "skipped",
+          message: "Request skipped by pm.execution.skipRequest().",
+          elapsedMs: 0,
+          timestamp: Date.now(),
+        },
+      },
+      workingDraft,
+      testResults,
+      scriptErrors,
+      mutations: vars.mutationsBundle(),
+      finalVariables: skippedVariables,
+      localVariables: mapToRecord(vars.local),
+      control,
+    };
   }
 
   // Phase 2: Execute HTTP request with mutated draft & updated layered variables
@@ -1489,6 +1638,9 @@ export async function executeRequestWithScripts(
         response: httpResult.response,
         testResults,
         scriptErrors,
+        info,
+        control,
+        maxSteps: options.maxScriptSteps,
         signal: options.signal,
         fetchImpl: options.fetchImpl,
         timeoutMs,
@@ -1505,5 +1657,7 @@ export async function executeRequestWithScripts(
     scriptErrors,
     mutations: vars.mutationsBundle(),
     finalVariables: vars.mergedRecord(),
+    localVariables: mapToRecord(vars.local),
+    control,
   };
 }

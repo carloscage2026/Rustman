@@ -147,7 +147,10 @@ export interface ScriptSourceInfo {
 export interface TestAssertionResult {
   id: string;
   name: string;
+  /** True for passed and for skipped tests; a skipped test neither passes nor fails a run. */
   passed: boolean;
+  /** Declared with `pm.test.skip`. */
+  skipped?: boolean;
   error?: string;
   durationMs: number;
   source: ScriptSourceInfo;
@@ -280,6 +283,7 @@ export type RequestErrorKind =
   | "timeout"
   | "aborted"
   | "invalid_url"
+  | "skipped"
   | "unknown";
 
 export interface RequestExecutionError {

@@ -17,7 +17,6 @@ import {
   detectBodyLanguage,
   formatByteSize,
   formatDuration,
-  formatScriptSourceLabel,
   interpolateString,
   upsertCookieRows,
 } from "../engine";
@@ -28,6 +27,7 @@ import { BodyDocumentViewer } from "./BodyDocumentViewer";
 import { useBodyDocument } from "./bodyDocuments";
 import type { BodyDocumentSource } from "./bodyDocuments";
 import { StructuredBodySearchBar } from "./StructuredBodyViewer";
+import { TestResultsPanel, countTestOutcomes } from "./TestResultsPanel";
 import { AppButton, EmptyState, StatusBadge, Visible } from "./ui";
 
 /** Above this size the Pretty view is not built: Raw only, plus save to file. */
@@ -66,6 +66,8 @@ function errorKindLabel(kind: RequestErrorKind | undefined): string {
       return "Invalid URL";
     case "network":
       return "Network Error";
+    case "skipped":
+      return "Request Skipped";
     default:
       return "Request Failed";
   }
@@ -106,12 +108,9 @@ export function ResponseViewer() {
 
   const testResults = computed(() => tab().testResults ?? []);
   const scriptErrors = computed(() => tab().scriptErrors ?? []);
-  const passedTestsCount = computed(
-    () => testResults().filter((t) => t.passed).length,
-  );
-  const failedTestsCount = computed(
-    () => testResults().filter((t) => !t.passed).length,
-  );
+  const testCounts = computed(() => countTestOutcomes(testResults()));
+  const passedTestsCount = computed(() => testCounts().passed);
+  const failedTestsCount = computed(() => testCounts().failed);
   const testsBadgeText = computed(() => {
     const total = testResults().length;
     const errCount = scriptErrors().length;
@@ -1333,148 +1332,11 @@ export function ResponseViewer() {
           testID="res-pane-tests"
           class="flex-col flex-1 gap-2"
         >
-          {/* Summary Bar */}
-          <View class="flex-row items-center justify-between rounded-(--radius) border border-border bg-muted/40 px-3 py-1.5 gap-2">
-            <View class="flex-row items-center gap-3">
-              <Text
-                testID="res-tests-summary"
-                class="text-xs font-semibold text-foreground"
-              >
-                {testResults().length === 0
-                  ? "No assertions run"
-                  : `${passedTestsCount()}/${testResults().length} passed`}
-              </Text>
-              <Text
-                class={
-                  failedTestsCount() > 0
-                    ? "text-[11px] font-mono font-semibold text-rose-400"
-                    : "hidden"
-                }
-              >
-                {`${failedTestsCount()} failed`}
-              </Text>
-              <Text
-                class={
-                  scriptErrors().length > 0
-                    ? "text-[11px] font-mono font-semibold text-amber-400"
-                    : "hidden"
-                }
-              >
-                {`${scriptErrors().length} script error${scriptErrors().length === 1 ? "" : "s"}`}
-              </Text>
-            </View>
-            <AppButton
-              testID="res-tests-open-console-btn"
-              label="Open Console"
-              variant="ghost"
-              size="xs"
-              onPress={() => ws.setConsoleOpen(true)}
-            />
-          </View>
-
-          {/* Script Errors Section */}
-          <View
-            testID="res-script-errors-box"
-            class={
-              scriptErrors().length > 0
-                ? "flex-col gap-1.5 rounded-(--radius) border border-destructive/40 bg-destructive/10 p-2.5"
-                : "hidden"
-            }
-          >
-            <Text class="text-[10px] font-bold uppercase text-rose-400">
-              Script Errors
-            </Text>
-            <List
-              bounces={false}
-              each={scriptErrors()}
-              keyExtractor={(se) => se.id}
-              class="max-h-[110px]"
-              contentClass="gap-1"
-            >
-              {(se) => (
-                <View selectable class="flex-col gap-0.5">
-                  <Text class="text-[10px] font-mono text-rose-300">
-                    {formatScriptSourceLabel(se().source)}
-                  </Text>
-                  <Text class="text-xs font-mono text-foreground">
-                    {se().message}
-                  </Text>
-                </View>
-              )}
-            </List>
-          </View>
-
-          {/* Empty State */}
-          <View
-            testID="res-tests-empty"
-            class={
-              testResults().length === 0 && scriptErrors().length === 0
-                ? "flex-1 items-center justify-center rounded-(--radius) border border-border bg-card p-6 gap-1.5"
-                : "hidden"
-            }
-          >
-            <Text class="text-xs font-semibold text-foreground">
-              No test results yet
-            </Text>
-            <Text class="text-[11px] text-muted-foreground text-center">
-              Add pm.test() assertions in the request, folder, or collection Scripts tab.
-            </Text>
-          </View>
-
-          {/* Assertions List */}
-          <List
-            testID="res-tests-list"
-            bounces={false}
-            each={testResults()}
-            keyExtractor={(t) => t.id}
-            class={testResults().length > 0 ? "flex-1 rounded-(--radius) border border-border bg-card" : "hidden"}
-          >
-            {(result, index) => (
-              <View
-                testID={`res-test-row-${index()}`}
-                class={`flex-col border-b border-border/50 px-3 py-2 gap-1 ${
-                  index() % 2 === 1 ? "bg-muted/15" : ""
-                }`}
-              >
-                <View class="flex-row items-center gap-2">
-                  <View
-                    class={`rounded border px-1.5 py-0.5 ${
-                      result().passed
-                        ? "bg-emerald-500/15 border-emerald-500/40"
-                        : "bg-rose-500/15 border-rose-500/40"
-                    }`}
-                  >
-                    <Text
-                      class={`font-mono text-[10px] font-bold ${
-                        result().passed ? "text-emerald-400" : "text-rose-400"
-                      }`}
-                    >
-                      {result().passed ? "PASS" : "FAIL"}
-                    </Text>
-                  </View>
-                  <Text class="flex-1 text-xs font-medium text-foreground">
-                    {result().name}
-                  </Text>
-                  <Text class="text-[10px] font-mono text-muted-foreground">
-                    {result().source.scope === "request"
-                      ? "Request"
-                      : `${result().source.scope === "collection" ? "Collection" : "Folder"}: ${result().source.name}`}
-                  </Text>
-                  <Text class="text-[10px] font-mono text-muted-foreground">
-                    {formatDuration(result().durationMs)}
-                  </Text>
-                </View>
-                <View
-                  selectable
-                  class={result().error ? "pl-12" : "hidden"}
-                >
-                  <Text class="text-[11px] font-mono text-rose-400">
-                    {result().error ?? ""}
-                  </Text>
-                </View>
-              </View>
-            )}
-          </List>
+          <TestResultsPanel
+            testResults={testResults()}
+            scriptErrors={scriptErrors()}
+            onOpenConsole={() => ws.setConsoleOpen(true)}
+          />
         </Visible>
       </Visible>
     </View>
