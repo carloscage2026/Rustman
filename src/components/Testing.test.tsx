@@ -72,18 +72,17 @@ test("Create a scenario, add a request with a case variable and an assertion, ru
   expect(app.shows("id:scenario-editor")).toBe(true);
   expect(app.texts()).toContain("No steps yet");
 
-  await app.press("id:scenario-add-request-btn");
   await app.type("id:scenario-picker-search", "Get Sample Post");
   await app.press("id:scenario-picker-row-0");
   expect(app.shows("id:scenario-step-0")).toBe(true);
   expect(app.texts()).toContain("1 requests");
-  await app.press("id:scenario-add-request-btn");
 
   // The new step is selected: name it, give it a case variable and an assertion.
   await app.type("id:step-name", "Read post");
   await app.press("id:step-case-var-add");
   await app.type("id:step-case-var-key-0", "postId");
   await app.type("id:step-case-var-value-0", "1");
+  await app.press("id:scenario-side-checks");
   await app.press("id:step-checks-assert-add");
   expect(app.texts()).toContain("1 checks · 1 vars");
 

@@ -144,10 +144,18 @@ function WorkspaceShell() {
             <ResizablePanel minSize={480}>
               <View class="flex-col flex-1 bg-background">
                 <TabBar />
-                <View class="flex-col flex-1">
-                  <Visible
-                    when={ws.mainView().kind === "request"}
+                <View class="flex-col flex-1 relative">
+                  {/*
+                    The request pane is never hidden or collapsed; the other
+                    views cover it. Hidden (or too small), its
+                    ResizablePanelGroup deletes the handle between its panels,
+                    and NSH frees deleted views on a display link made with
+                    -displayLinkWithTarget:selector:, which macOS 13 lacks:
+                    the host aborts.
+                  */}
+                  <View
                     testID="workspace-request-pane"
+                    accessibilityElementsHidden={ws.mainView().kind !== "request"}
                     class="flex-col flex-1"
                   >
                     <ResizablePanelGroup
@@ -172,53 +180,53 @@ function WorkspaceShell() {
                         </Visible>
                       </ResizablePanel>
                     </ResizablePanelGroup>
-                  </Visible>
+                  </View>
                   <Visible
                     when={ws.mainView().kind === "scope"}
                     testID="workspace-scope-inspector-pane"
-                    class="flex-col flex-1"
+                    class="absolute inset-0 flex-col bg-background"
                   >
                     <ScopeInspector />
                   </Visible>
                   <Visible
                     when={ws.mainView().kind === "cookies"}
                     testID="workspace-cookies-pane"
-                    class="flex-col flex-1"
+                    class="absolute inset-0 flex-col bg-background"
                   >
                     <CookieManager />
                   </Visible>
                   <Visible
                     when={ws.mainView().kind === "settings"}
                     testID="workspace-settings-pane"
-                    class="flex-col flex-1"
+                    class="absolute inset-0 flex-col bg-background"
                   >
                     <SettingsPanel />
                   </Visible>
                   <Visible
                     when={ws.mainView().kind === "tokens"}
                     testID="workspace-tokens-pane"
-                    class="flex-col flex-1"
+                    class="absolute inset-0 flex-col bg-background"
                   >
                     <TokenManager />
                   </Visible>
                   <Visible
                     when={ws.mainView().kind === "runner"}
                     testID="workspace-runner-pane"
-                    class="flex-col flex-1"
+                    class="absolute inset-0 flex-col bg-background"
                   >
                     <RunnerView />
                   </Visible>
                   <Visible
                     when={ws.mainView().kind === "scenario"}
                     testID="workspace-scenario-pane"
-                    class="flex-col flex-1"
+                    class="absolute inset-0 flex-col bg-background"
                   >
                     <ScenarioEditor />
                   </Visible>
                   <Visible
                     when={ws.mainView().kind === "report"}
                     testID="workspace-report-pane"
-                    class="flex-col flex-1"
+                    class="absolute inset-0 flex-col bg-background"
                   >
                     <ReportView />
                   </Visible>

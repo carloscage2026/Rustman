@@ -8,7 +8,13 @@ test("Settings switches the HTTP engine and the Cookies pane edits the workspace
   // Headless runs have no data directory, so `auto` uses the system stack.
   await app.press("id:topbar-cookies-btn");
   expect(app.shows("id:workspace-cookies-pane")).toBe(true);
-  expect(app.shows("id:workspace-request-pane")).toBe(false);
+  // The request pane stays laid out (see App.tsx) and the Cookies pane covers it.
+  const requestPane = app.layout("id:workspace-request-pane");
+  const cookiesPane = app.layout("id:workspace-cookies-pane");
+  expect(cookiesPane?.x).toBe(requestPane?.x);
+  expect(cookiesPane?.y).toBe(requestPane?.y);
+  expect(cookiesPane?.width).toBe(requestPane?.width);
+  expect(cookiesPane?.height).toBe(requestPane?.height);
   expect(app.shows("id:cookies-system-notice")).toBe(true);
 
   await app.press("id:cookies-open-settings-btn");

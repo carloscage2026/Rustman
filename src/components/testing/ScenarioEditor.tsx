@@ -2,9 +2,9 @@
  * Scenario editor (list view): the step tree as indented rows, a request
  * picker, the selected step's settings and checks, and the run settings.
  *
- * A persistent `<Visible>` pane; the step list and the picker are recycled
- * `<List>`s with fixed heights, and panels toggle with `hidden` classes
- * (macOS 13.7.8 rules).
+ * A persistent `<Visible>` pane; the step list is a recycled `<List>` with a
+ * fixed height, the picker a fixed set of slots, and panels toggle with
+ * `hidden` classes (macOS 13.7.8 rules).
  */
 
 import { computed, effect, List, signal, Text, View } from "nsh";
@@ -36,6 +36,9 @@ import { AssertionsEditor } from "../AssertionsEditor";
 import { RunSettingsForm } from "./RunSettingsForm";
 import { StepConfigPanel } from "./StepConfigPanel";
 
+/** Requests the picker shows at once. */
+const PICKER_SLOTS = [0, 1, 2, 3, 4, 5] as const;
+
 interface PickerRow {
   key: string;
   collectionId: string;
@@ -60,15 +63,13 @@ export function ScenarioEditor() {
 
   const selectedId = signal<string | null>(null);
   const collapsed = signal<ReadonlySet<string>>(new Set());
-  const pickerOpen = signal(false);
   const pickerQuery = signal("");
-  const sideTab = signal<"step" | "settings">("step");
+  const sideTab = signal<"step" | "checks" | "settings">("step");
 
   // A new scenario starts with nothing selected.
   effect(() => {
     scenarioId();
     selectedId.set(null);
-    pickerOpen.set(false);
     collapsed.set(new Set());
   });
 
@@ -89,7 +90,7 @@ export function ScenarioEditor() {
     return id ? testing.activeRunFor(`scenario:${id}`) : null;
   });
 
-  const pickerRows = computed<PickerRow[]>(() => {
+  const allPickerRows = computed<PickerRow[]>(() => {
     const q = pickerQuery().trim().toLowerCase();
     const out: PickerRow[] = [];
     for (const col of ws.collections()) {
@@ -108,6 +109,8 @@ export function ScenarioEditor() {
     }
     return out;
   });
+  const pickerMatches = computed(() => allPickerRows().length);
+  const pickerRows = computed(() => allPickerRows().slice(0, PICKER_SLOTS.length));
 
   function edit(fn: (steps: ScenarioStep[]) => ScenarioStep[]): void {
     const id = scenarioId();
@@ -244,13 +247,6 @@ export function ScenarioEditor() {
           <View class="flex-col flex-1 gap-2 rounded-(--radius) border border-border bg-card/40 p-2">
             <View class="flex-row flex-wrap items-center gap-1">
               <AppButton
-                testID="scenario-add-request-btn"
-                label={pickerOpen() ? "Done Adding" : "+ Request"}
-                variant={pickerOpen() ? "primary" : "secondary"}
-                size="xs"
-                onPress={() => pickerOpen.update((v) => !v)}
-              />
-              <AppButton
                 testID="scenario-add-group-btn"
                 label="+ Group"
                 variant="secondary"
@@ -284,8 +280,8 @@ export function ScenarioEditor() {
               <AppButton testID="step-delete-btn" label="Delete" variant="danger" size="xs" disabled={!selected()} onPress={deleteSelected} />
             </View>
 
-            <View class={rows().length === 0 ? "h-[300px]" : "hidden"}>
-              <EmptyState title="No steps yet" subtitle="Add requests from your collections with + Request." />
+            <View class={rows().length === 0 ? "h-[260px]" : "hidden"}>
+              <EmptyState title="No steps yet" subtitle="Add requests from your collections below." />
             </View>
             <List
               testID="scenario-step-list"
@@ -294,7 +290,7 @@ export function ScenarioEditor() {
               keyExtractor={(r) => r.step.id}
               estimatedItemSize={36}
               class={rows().length > 0 ? "" : "hidden"}
-              style={{ height: 300 }}
+              style={{ height: 260 }}
               contentClass="gap-0.5"
             >
               {(row, index) => {
@@ -379,7 +375,10 @@ export function ScenarioEditor() {
             </List>
 
             {/* Request picker */}
-            <Visible when={pickerOpen()} testID="scenario-request-picker" class="flex-col gap-1.5 border-t border-border pt-2">
+            <View testID="scenario-request-picker" class="flex-col gap-1.5 border-t border-border pt-2">
+              <Text class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Add requests
+              </Text>
               <Input
                 testID="scenario-picker-search"
                 value={pickerQuery()}
@@ -389,38 +388,54 @@ export function ScenarioEditor() {
                 onChange={({ value }) => pickerQuery.set(value)}
                 class="rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
               />
-              <List
-                testID="scenario-picker-list"
-                bounces={false}
-                each={pickerRows()}
-                keyExtractor={(r) => r.key}
-                estimatedItemSize={34}
-                style={{ height: 200 }}
-                contentClass="gap-0.5"
-              >
-                {(row, index) => (
+              {/*
+                A fixed set of slots, not a <List>: a list here asks NSH for a
+                display frame when the editor opens, which aborts the host on
+                macOS 13. The filter narrows the matches instead of scrolling.
+              */}
+              <View testID="scenario-picker-list" class="flex-col gap-0.5">
+                {PICKER_SLOTS.map((slot) => (
                   <Button
-                    testID={`scenario-picker-row-${index()}`}
-                    onPress={() => addRequest(row())}
-                    class="flex-row items-center gap-2 rounded px-1.5 py-1 hover:bg-accent/50"
+                    testID={`scenario-picker-row-${slot}`}
+                    onPress={() => {
+                      const row = pickerRows()[slot];
+                      if (row) addRequest(row);
+                    }}
+                    class={
+                      pickerRows()[slot]
+                        ? "flex-row items-center gap-2 rounded px-1.5 py-1 hover:bg-accent/50"
+                        : "hidden"
+                    }
                   >
-                    <MethodBadge method={row().method} />
+                    <MethodBadge method={pickerRows()[slot]?.method ?? "GET"} />
                     <View class="flex-col flex-1">
-                      <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{row().label}</Text>
-                      <Text class="text-[10px] font-mono text-muted-foreground" style={{ numberOfLines: 1 }}>{row().url}</Text>
+                      <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>
+                        {pickerRows()[slot]?.label ?? ""}
+                      </Text>
+                      <Text class="text-[10px] font-mono text-muted-foreground" style={{ numberOfLines: 1 }}>
+                        {pickerRows()[slot]?.url ?? ""}
+                      </Text>
                     </View>
                     <Text class="text-[11px] text-primary">+ Add</Text>
                   </Button>
-                )}
-              </List>
-            </Visible>
+                ))}
+                <Text testID="scenario-picker-more" class={pickerMatches() > PICKER_SLOTS.length ? "px-1.5 text-[10px] text-muted-foreground" : "hidden"}>
+                  {`${pickerMatches() - PICKER_SLOTS.length} more match; type to narrow the list.`}
+                </Text>
+                <Text class={pickerMatches() === 0 ? "px-1.5 text-[11px] text-muted-foreground" : "hidden"}>
+                  No HTTP requests match.
+                </Text>
+              </View>
+            </View>
           </View>
 
           {/* Step / settings */}
-          <View class="flex-col w-[440px] gap-2 rounded-(--radius) border border-border bg-card/40 p-3">
+          <View class="flex-col w-[500px] gap-2 rounded-(--radius) border border-border bg-card/40 p-3">
             <View class="flex-row gap-1">
               <AppButton testID="scenario-side-step" label="Step" size="xs"
                 variant={sideTab() === "step" ? "primary" : "ghost"} onPress={() => sideTab.set("step")} />
+              <AppButton testID="scenario-side-checks" label="Checks" size="xs"
+                variant={sideTab() === "checks" ? "primary" : "ghost"} onPress={() => sideTab.set("checks")} />
               <AppButton testID="scenario-side-settings" label="Run Settings" size="xs"
                 variant={sideTab() === "settings" ? "primary" : "ghost"} onPress={() => sideTab.set("settings")} />
             </View>
@@ -432,6 +447,31 @@ export function ScenarioEditor() {
                   if (id) edit((steps) => updateStep(steps, id, fn));
                 }}
               />
+            </Visible>
+            <Visible when={sideTab() === "checks"} class="flex-col flex-1 gap-1">
+              <Text class={selectedRequest() ? "hidden" : "text-[11px] text-muted-foreground"}>
+                Select a request step to give it assertions and extractors.
+              </Text>
+              <View class={selectedRequest() ? "flex-col gap-1" : "hidden"}>
+                <Text class="text-[11px] text-muted-foreground">
+                  Run after the request's own assertions and extractors.
+                </Text>
+                <View class="flex-col h-[440px]">
+                  <AssertionsEditor
+                    assertions={selectedRequest()?.assertions ?? []}
+                    extractors={selectedRequest()?.extractors ?? []}
+                    onAssertionsChange={(rules) => {
+                      const id = selectedId();
+                      if (id) edit((steps) => updateStep(steps, id, (s) => (s.kind === "request" ? { ...s, assertions: rules } : s)));
+                    }}
+                    onExtractorsChange={(rules) => {
+                      const id = selectedId();
+                      if (id) edit((steps) => updateStep(steps, id, (s) => (s.kind === "request" ? { ...s, extractors: rules } : s)));
+                    }}
+                    testIDPrefix="step-checks"
+                  />
+                </View>
+              </View>
             </Visible>
             <Visible when={sideTab() === "settings"} class="flex-col flex-1 gap-2">
               <RunSettingsForm
@@ -458,27 +498,6 @@ export function ScenarioEditor() {
           </View>
         </View>
 
-        {/* Checks of the selected request step */}
-        <View class={selected()?.kind === "request" ? "flex-col flex-1 gap-1 rounded-(--radius) border border-border bg-card/40 p-3" : "hidden"}>
-          <Text class="text-[11px] text-muted-foreground">
-            Checks of this step, run after the request's own assertions and extractors.
-          </Text>
-          <View class="flex-col h-[240px]">
-            <AssertionsEditor
-              assertions={selectedRequest()?.assertions ?? []}
-              extractors={selectedRequest()?.extractors ?? []}
-              onAssertionsChange={(rules) => {
-                const id = selectedId();
-                if (id) edit((steps) => updateStep(steps, id, (s) => (s.kind === "request" ? { ...s, assertions: rules } : s)));
-              }}
-              onExtractorsChange={(rules) => {
-                const id = selectedId();
-                if (id) edit((steps) => updateStep(steps, id, (s) => (s.kind === "request" ? { ...s, extractors: rules } : s)));
-              }}
-              testIDPrefix="step-checks"
-            />
-          </View>
-        </View>
       </View>
 
       <View class={scenario() ? "hidden" : "flex-1"}>
