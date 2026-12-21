@@ -57,6 +57,8 @@ pub struct CollectionFolderDto {
     pub requests: Vec<CollectionRequestItemDto>,
     #[serde(default)]
     pub scripts: Option<ScriptConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +76,8 @@ pub struct CollectionDto {
     pub scripts: Option<ScriptConfigDto>,
     #[serde(default)]
     pub variables: Option<Vec<EnvVariableDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Value>,
     #[serde(default)]
     pub created_at: i64,
     #[serde(default)]

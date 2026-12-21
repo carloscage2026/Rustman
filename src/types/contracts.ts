@@ -8,6 +8,7 @@ import { context } from "nsh";
 import type { VariableMutationsBundle } from "../engine/scriptRunner";
 import type { MigrationExecutionResult } from "./migration";
 import type {
+  AuthConfig,
   Collection,
   CollectionFolder,
   CollectionRequestItem,
@@ -235,6 +236,9 @@ export interface WorkspaceStore {
 
   // Collection / Folder Scripts, Variables & Scope Inspector
   updateCollectionScripts(collectionId: string, scripts: ScriptConfig): void;
+  /** Auth that requests and folders set to `inherit` use. */
+  updateCollectionAuth(collectionId: string, auth: AuthConfig): void;
+  updateFolderAuth(collectionId: string, folderId: string, auth: AuthConfig): void;
   setCollectionVariables(collectionId: string, variables: EnvVariable[]): void;
   updateFolderScripts(
     collectionId: string,

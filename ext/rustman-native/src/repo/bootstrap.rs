@@ -27,6 +27,7 @@ struct RawFolderRow {
     name: String,
     pre_request: String,
     post_response: String,
+    auth_json: String,
 }
 
 fn build_folder_tree(
@@ -66,6 +67,7 @@ fn build_folder_tree(
             pre_request: raw.pre_request.clone(),
             post_response: raw.post_response.clone(),
         }),
+        auth: crate::repo::collections::parse_auth_json(&raw.auth_json),
     })
 }
 
@@ -87,7 +89,7 @@ pub fn load_workspace(conn: &Connection) -> DbResult<WorkspaceStateDto> {
 
     // 1. Load folders
     let mut folder_stmt = conn.prepare(
-        "SELECT id, collection_id, parent_folder_id, name, pre_request_script, post_response_script
+        "SELECT id, collection_id, parent_folder_id, name, pre_request_script, post_response_script, auth_json
          FROM folders
          ORDER BY sort_order ASC, rowid ASC",
     )?;
@@ -99,6 +101,7 @@ pub fn load_workspace(conn: &Connection) -> DbResult<WorkspaceStateDto> {
             name: row.get(3)?,
             pre_request: row.get(4)?,
             post_response: row.get(5)?,
+            auth_json: row.get(6)?,
         })
     })?;
 
@@ -159,7 +162,7 @@ pub fn load_workspace(conn: &Connection) -> DbResult<WorkspaceStateDto> {
 
     // 3. Load collections and assemble trees
     let mut col_stmt = conn.prepare(
-        "SELECT id, name, description, pre_request_script, post_response_script, created_at, updated_at
+        "SELECT id, name, description, pre_request_script, post_response_script, created_at, updated_at, auth_json
          FROM collections
          ORDER BY sort_order ASC, created_at ASC, rowid ASC",
     )?;
@@ -172,13 +175,14 @@ pub fn load_workspace(conn: &Connection) -> DbResult<WorkspaceStateDto> {
             row.get::<_, String>(4)?,
             row.get::<_, i64>(5)?,
             row.get::<_, i64>(6)?,
+            row.get::<_, String>(7)?,
         ))
     })?;
 
     let mut collections = Vec::new();
     let mut visited = HashSet::new();
     for row in col_rows {
-        let (id, name, description, pre_request, post_response, created_at, updated_at) = row?;
+        let (id, name, description, pre_request, post_response, created_at, updated_at, auth_text) = row?;
         let root_folder_ids = root_folders_by_col.remove(&id).unwrap_or_default();
         let mut folders = Vec::with_capacity(root_folder_ids.len());
         for fid in root_folder_ids {
@@ -206,6 +210,7 @@ pub fn load_workspace(conn: &Connection) -> DbResult<WorkspaceStateDto> {
                 post_response,
             }),
             variables: Some(variables),
+            auth: crate::repo::collections::parse_auth_json(&auth_text),
             created_at,
             updated_at,
         });

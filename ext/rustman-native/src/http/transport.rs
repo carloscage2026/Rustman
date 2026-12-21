@@ -14,6 +14,8 @@ use reqwest::{Method, Version};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::auth::dynamic::{self, DynamicAuth};
+
 use super::cookies::{self, Jar};
 use super::decode::{self, DecodeError};
 use super::timing::{HOP_TIMING, HopTiming};
@@ -43,6 +45,8 @@ pub struct Input {
     pub jar: Option<Jar>,
     pub max_body_bytes: usize,
     pub default_headers: bool,
+    /// Signed per hop to the request's own origin (never to redirect targets elsewhere).
+    pub auth: Option<DynamicAuth>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +82,7 @@ pub enum Failure {
     TooManyRedirects(u32),
     BodyTooLarge(usize),
     Network(String),
+    Auth(String),
 }
 
 /// Runs the exchange until it completes, `cancel` fires or the timeout passes.
@@ -205,6 +210,10 @@ async fn run(client: reqwest::Client, allow: AllowFn, input: Input) -> Result<Ou
     let mut headers = build_headers(&input.headers, input.default_headers)?;
     let mut body = input.body;
     let mut redirects: Vec<(u16, String)> = Vec::new();
+    let auth_origin = url.origin();
+    // A Digest answer to the 401 of the previous attempt at this hop.
+    let mut digest_retry: Option<String> = None;
+    let mut digest_retried = false;
 
     loop {
         if !allow(method.as_str(), url.as_str()) {
@@ -224,8 +233,47 @@ async fn run(client: reqwest::Client, allow: AllowFn, input: Input) -> Result<Ou
             }
         }
 
-        let mut builder = client.request(method.clone(), url.clone()).headers(hop_headers);
-        if let Some(bytes) = &body {
+        let mut hop_url = url.clone();
+        let mut hop_body = body.clone();
+        if let Some(auth) = input.auth.as_ref().filter(|_| url.origin() == auth_origin) {
+            match auth {
+                DynamicAuth::Digest(spec) => {
+                    let answer = match digest_retry.take() {
+                        Some(header) => Some(header),
+                        None => dynamic::digest_preemptive(spec, method.as_str(), &url, body.as_deref().unwrap_or(&[])),
+                    };
+                    if let Some(value) = answer {
+                        let value = HeaderValue::from_str(&value)
+                            .map_err(|_| Failure::Auth("Invalid Digest credentials".into()))?;
+                        hop_headers.insert(AUTHORIZATION, value);
+                    }
+                }
+                other => {
+                    let pairs: Vec<(String, String)> = hop_headers
+                        .iter()
+                        .map(|(n, v)| (n.as_str().to_string(), lossy(v)))
+                        .collect();
+                    let signed = dynamic::sign(other, method.as_str(), &url, &pairs, body.as_deref())
+                        .map_err(Failure::Auth)?;
+                    for (name, value) in signed.headers {
+                        let name = HeaderName::from_bytes(name.as_bytes())
+                            .map_err(|_| Failure::Auth(format!("Invalid signed header \"{name}\"")))?;
+                        let value = HeaderValue::from_str(&value)
+                            .map_err(|_| Failure::Auth("Invalid signed header value".into()))?;
+                        hop_headers.insert(name, value);
+                    }
+                    if let Some(signed_url) = signed.url {
+                        hop_url = signed_url;
+                    }
+                    if let Some(signed_body) = signed.body {
+                        hop_body = Some(Bytes::from(signed_body));
+                    }
+                }
+            }
+        }
+
+        let mut builder = client.request(method.clone(), hop_url).headers(hop_headers);
+        if let Some(bytes) = &hop_body {
             builder = builder.body(bytes.clone());
         }
         let request = builder.build().map_err(network_failure)?;
@@ -244,6 +292,25 @@ async fn run(client: reqwest::Client, allow: AllowFn, input: Input) -> Result<Ou
         }
 
         let status = response.status().as_u16();
+        if status == 401
+            && !digest_retried
+            && let Some(DynamicAuth::Digest(spec)) = input.auth.as_ref().filter(|_| url.origin() == auth_origin)
+        {
+            let challenges: Vec<String> = response
+                .headers()
+                .get_all(reqwest::header::WWW_AUTHENTICATE)
+                .iter()
+                .map(lossy)
+                .collect();
+            if let Some(answer) =
+                dynamic::digest_answer(spec, &challenges, method.as_str(), &url, body.as_deref().unwrap_or(&[]))
+            {
+                digest_retried = true;
+                digest_retry = Some(answer);
+                drop(response);
+                continue;
+            }
+        }
         let location = response.headers().get(LOCATION).map(lossy);
         if input.follow_redirects
             && matches!(status, 301 | 302 | 303 | 307 | 308)
@@ -271,6 +338,7 @@ async fn run(client: reqwest::Client, allow: AllowFn, input: Input) -> Result<Ou
             }
             drop(response);
             url = next;
+            digest_retried = false;
             continue;
         }
 

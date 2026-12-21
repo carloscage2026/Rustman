@@ -28,6 +28,22 @@ fn extract_method_and_url(draft: &serde_json::Value) -> (String, String) {
     (method, url)
 }
 
+/// Stored auth: JSON, or empty for none set (requests then inherit nothing).
+pub fn auth_json(auth: Option<&serde_json::Value>) -> String {
+    match auth {
+        Some(value) if !value.is_null() => value.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn parse_auth_json(text: &str) -> Option<serde_json::Value> {
+    if text.trim().is_empty() {
+        None
+    } else {
+        serde_json::from_str(text).ok()
+    }
+}
+
 pub fn upsert_collection_meta_in_conn(
     conn: &Connection,
     col: &CollectionDto,
@@ -47,15 +63,16 @@ pub fn upsert_collection_meta_in_conn(
     conn.execute(
         "INSERT INTO collections (
             id, name, description, pre_request_script, post_response_script,
-            sort_order, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            sort_order, created_at, updated_at, auth_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             description = excluded.description,
             pre_request_script = excluded.pre_request_script,
             post_response_script = excluded.post_response_script,
             sort_order = excluded.sort_order,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at,
+            auth_json = excluded.auth_json",
         params![
             col.id,
             col.name,
@@ -65,6 +82,7 @@ pub fn upsert_collection_meta_in_conn(
             sort_order,
             col.created_at,
             col.updated_at,
+            auth_json(col.auth.as_ref()),
         ],
     )?;
     Ok(())
@@ -91,8 +109,8 @@ pub fn upsert_folder_in_conn(
     conn.execute(
         "INSERT INTO folders (
             id, collection_id, parent_folder_id, name,
-            pre_request_script, post_response_script, sort_order, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            pre_request_script, post_response_script, sort_order, updated_at, auth_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(id) DO UPDATE SET
             collection_id = excluded.collection_id,
             parent_folder_id = excluded.parent_folder_id,
@@ -100,7 +118,8 @@ pub fn upsert_folder_in_conn(
             pre_request_script = excluded.pre_request_script,
             post_response_script = excluded.post_response_script,
             sort_order = excluded.sort_order,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at,
+            auth_json = excluded.auth_json",
         params![
             folder.id,
             collection_id,
@@ -110,6 +129,7 @@ pub fn upsert_folder_in_conn(
             post,
             sort_order,
             now_millis(),
+            auth_json(folder.auth.as_ref()),
         ],
     )?;
     Ok(())

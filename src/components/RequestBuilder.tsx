@@ -21,6 +21,7 @@ import {
   serializeCookiesToHeader,
   upsertCookieRows,
 } from "../engine";
+import { AUTH_TYPE_OPTIONS, resolveEffectiveAuth } from "../engine/auth";
 import { resolveRequestScopeChain } from "../engine/collectionTree";
 import { syncPathVariables } from "../engine/url";
 import { useWorkspace } from "../types/contracts";
@@ -46,6 +47,7 @@ import { BodyDocumentViewer } from "./BodyDocumentViewer";
 import { useBodyDocument } from "./bodyDocuments";
 import type { BodyDocumentSource } from "./bodyDocuments";
 import { AssertionsEditor } from "./AssertionsEditor";
+import { AuthEditor } from "./AuthEditor";
 import { ScriptEditorPanel } from "./ScriptEditorPanel";
 import {
   AppButton,
@@ -61,18 +63,6 @@ const METHOD_OPTIONS: readonly DropdownOption[] = HTTP_METHODS.map((m) => ({
   label: m,
   labelClass: `font-mono font-bold ${methodTextColorClass(m)}`,
 }));
-
-const AUTH_TYPE_OPTIONS: readonly DropdownOption[] = [
-  { value: "none", label: "No Auth" },
-  { value: "bearer", label: "Bearer Token" },
-  { value: "basic", label: "Basic Auth" },
-  { value: "apikey", label: "API Key" },
-];
-
-const API_KEY_IN_OPTIONS: readonly DropdownOption[] = [
-  { value: "header", label: "Header" },
-  { value: "query", label: "Query Params" },
-];
 
 const RAW_LANG_OPTIONS: readonly DropdownOption[] = [
   { value: "json", label: "JSON" },
@@ -131,7 +121,6 @@ function upsertHeaderRows(
 
 export function RequestBuilder() {
   const ws = useWorkspace();
-  const maskSecrets = signal(true);
   const bodyJsonError = signal("");
   const rawCookieInput = signal("");
 
@@ -201,17 +190,37 @@ export function RequestBuilder() {
     serializeCookiesToHeader(draft().cookies ?? []),
   );
 
+  const effectiveAuth = computed(() => {
+    const t = tab();
+    return resolveEffectiveAuth(
+      draft().auth,
+      resolveRequestScopeChain(ws.collections(), t.collectionId, t.folderId, t.savedRequestId),
+    );
+  });
+
+  const inheritedAuthSummary = computed(() => {
+    const { auth, source } = effectiveAuth();
+    if (source.kind === "none") return "No folder or collection sets auth, so none is sent.";
+    const label = AUTH_TYPE_OPTIONS.find((o) => o.value === auth.type)?.label ?? auth.type;
+    return `${label} from ${source.kind} "${source.name}"`;
+  });
+
   const authBadgeText = computed(() => {
-    switch (draft().auth.type) {
-      case "bearer":
-        return "Bearer";
-      case "basic":
-        return "Basic";
-      case "apikey":
-        return "Key";
-      default:
-        return "";
-    }
+    const own = draft().auth.type;
+    const type = effectiveAuth().auth.type;
+    const label: Record<string, string> = {
+      bearer: "Bearer",
+      basic: "Basic",
+      apikey: "Key",
+      oauth2: "OAuth2",
+      jwt: "JWT",
+      digest: "Digest",
+      awsv4: "AWS",
+      hawk: "Hawk",
+      oauth1: "OAuth1",
+    };
+    const text = label[type] ?? "";
+    return own === "inherit" && text ? `↑${text}` : text;
   });
 
   const bodyBadgeText = computed(() => {
@@ -283,11 +292,17 @@ export function RequestBuilder() {
 
   const autoHeaderHint = computed(() => {
     const hints: string[] = [];
-    const auth = draft().auth;
-    if (auth.type === "bearer" || auth.type === "basic") {
+    const auth = effectiveAuth().auth;
+    if (auth.type === "apikey") {
+      if (auth.apiKeyIn === "header") hints.push(auth.apiKeyName.trim() || "X-API-Key");
+    } else if (
+      (auth.type === "oauth2" && auth.oauth2?.addTokenTo === "query") ||
+      (auth.type === "jwt" && auth.jwt?.addTo === "query") ||
+      (auth.type === "oauth1" && auth.oauth1?.addParamsTo !== "header")
+    ) {
+      // Sent as query or body parameters.
+    } else if (auth.type !== "none" && auth.type !== "inherit") {
       hints.push("Authorization");
-    } else if (auth.type === "apikey" && auth.apiKeyIn === "header") {
-      hints.push(auth.apiKeyName.trim() || "X-API-Key");
     }
     if (enabledCookiesCount() > 0) {
       hints.push("Cookie");
@@ -951,200 +966,13 @@ export function RequestBuilder() {
           testID="req-pane-auth"
           class="flex-col flex-1 gap-2.5"
         >
-          <View class="flex-row items-center justify-between gap-2 border-b border-border pb-2">
-            <View class="flex-row items-center gap-2.5">
-              <Text class="text-xs font-medium text-muted-foreground">
-                Auth Type
-              </Text>
-              <DropdownMenu
-                triggerTestID="auth-type-select"
-                optionTestIDPrefix="auth-type-opt"
-                options={AUTH_TYPE_OPTIONS}
-                value={draft().auth.type}
-                onChange={(val) =>
-                  ws.updateActiveDraft((d) => ({
-                    ...d,
-                    auth: { ...d.auth, type: val as AuthType },
-                  }))
-                }
-                triggerClass="w-[156px]"
-              />
-            </View>
-            <View class={draft().auth.type !== "none" ? "" : "hidden"}>
-              <AppButton
-                testID="auth-secret-toggle"
-                label={maskSecrets() ? "Show Secret" : "Hide Secret"}
-                variant="ghost"
-                size="xs"
-                onPress={() => maskSecrets.update((v) => !v)}
-              />
-            </View>
-          </View>
-
-          <Scroll bounces={false} class="flex-1">
-            <View class="flex-col gap-3 pb-2">
-              <Visible
-                when={draft().auth.type === "none"}
-                testID="auth-pane-none"
-                class="flex-col rounded border border-border/70 bg-muted/30 p-3 gap-1"
-              >
-                <Text class="text-xs font-medium text-foreground">
-                  No Authorization Configured
-                </Text>
-                <Text class="text-[11px] text-muted-foreground">
-                  Select Bearer Token, Basic Auth, or API Key above to attach credentials automatically.
-                </Text>
-              </Visible>
-
-              <Visible
-                when={draft().auth.type === "bearer"}
-                testID="auth-pane-bearer"
-                class="flex-col gap-2 max-w-[560px]"
-              >
-                <View class="flex-col gap-1">
-                  <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                    Token
-                  </Text>
-                  <Input
-                    testID="auth-bearer-token"
-                    value={draft().auth.bearerToken}
-                    masked={maskSecrets()}
-                    placeholder="Enter bearer token or {{accessToken}}"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    onChange={({ value }) =>
-                      ws.updateActiveDraft((d) => ({
-                        ...d,
-                        auth: { ...d.auth, bearerToken: value },
-                      }))
-                    }
-                    class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                  />
-                </View>
-                <Text class="text-[11px] text-muted-foreground">
-                  Injected as Authorization: Bearer &lt;token&gt; header. Supports {"{{variable}}"} interpolation.
-                </Text>
-              </Visible>
-
-              <Visible
-                when={draft().auth.type === "basic"}
-                testID="auth-pane-basic"
-                class="flex-col gap-2.5 max-w-[560px]"
-              >
-                <View class="flex-row items-center gap-3">
-                  <View class="flex-col flex-1 gap-1">
-                    <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                      Username
-                    </Text>
-                    <Input
-                      testID="auth-basic-username"
-                      value={draft().auth.basicUsername}
-                      placeholder="Username"
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      onChange={({ value }) =>
-                        ws.updateActiveDraft((d) => ({
-                          ...d,
-                          auth: { ...d.auth, basicUsername: value },
-                        }))
-                      }
-                      class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                    />
-                  </View>
-                  <View class="flex-col flex-1 gap-1">
-                    <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                      Password
-                    </Text>
-                    <Input
-                      testID="auth-basic-password"
-                      value={draft().auth.basicPassword}
-                      masked={maskSecrets()}
-                      placeholder="Password"
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      onChange={({ value }) =>
-                        ws.updateActiveDraft((d) => ({
-                          ...d,
-                          auth: { ...d.auth, basicPassword: value },
-                        }))
-                      }
-                      class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                    />
-                  </View>
-                </View>
-                <Text class="text-[11px] text-muted-foreground">
-                  Encoded as UTF-8 safe Authorization: Basic &lt;base64&gt; header on send.
-                </Text>
-              </Visible>
-
-              <Visible
-                when={draft().auth.type === "apikey"}
-                testID="auth-pane-apikey"
-                class="flex-col gap-2.5 max-w-[600px]"
-              >
-                <View class="flex-row items-center gap-2.5">
-                  <View class="flex-col flex-1 gap-1">
-                    <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                      Key Name
-                    </Text>
-                    <Input
-                      testID="auth-apikey-name"
-                      value={draft().auth.apiKeyName}
-                      placeholder="X-API-Key"
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      onChange={({ value }) =>
-                        ws.updateActiveDraft((d) => ({
-                          ...d,
-                          auth: { ...d.auth, apiKeyName: value },
-                        }))
-                      }
-                      class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                    />
-                  </View>
-                  <View class="flex-col flex-1 gap-1">
-                    <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                      Value
-                    </Text>
-                    <Input
-                      testID="auth-apikey-value"
-                      value={draft().auth.apiKeyValue}
-                      masked={maskSecrets()}
-                      placeholder="Enter API key or {{apiKey}}"
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      onChange={({ value }) =>
-                        ws.updateActiveDraft((d) => ({
-                          ...d,
-                          auth: { ...d.auth, apiKeyValue: value },
-                        }))
-                      }
-                      class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                    />
-                  </View>
-                  <View class="flex-col gap-1">
-                    <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                      Add To
-                    </Text>
-                    <DropdownMenu
-                      triggerTestID="auth-apikey-in-select"
-                      optionTestIDPrefix="auth-apikey-in-opt"
-                      options={API_KEY_IN_OPTIONS}
-                      value={draft().auth.apiKeyIn}
-                      onChange={(val) =>
-                        ws.updateActiveDraft((d) => ({
-                          ...d,
-                          auth: { ...d.auth, apiKeyIn: val as ApiKeyLocation },
-                        }))
-                      }
-                      triggerClass="w-[132px]"
-                      align="end"
-                    />
-                  </View>
-                </View>
-              </Visible>
-            </View>
-          </Scroll>
+          <AuthEditor
+            auth={draft().auth}
+            onChange={(auth) => ws.updateActiveDraft((d) => ({ ...d, auth }))}
+            allowInherit={Boolean(tab().collectionId) || draft().auth.type === "inherit"}
+            inheritedSummary={inheritedAuthSummary()}
+            variables={() => ws.resolvedVariablesForActiveTab()}
+          />
         </Visible>
 
         {/* 3. HEADERS */}

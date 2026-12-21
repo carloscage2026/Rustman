@@ -40,6 +40,8 @@ pub struct HttpRequestInit {
     pub max_body_bytes: Option<f64>,
     /// Add the default `Accept` (any type), `Accept-Encoding` (gzip, deflate, br) and `User-Agent` (Rustman) headers the request lacks (default true).
     pub default_headers: Option<bool>,
+    /// Request-dependent auth as JSON (`{ "type": "digest" | "awsv4" | "hawk" | "oauth1", ... }`), signed per hop to the request's origin.
+    pub auth_json: Option<String>,
 }
 
 /// Phases of the final hop, in ms.
@@ -157,6 +159,7 @@ fn to_js_error(failure: Failure) -> JsError {
         ))
         .with_code("ERR_BODY_TOO_LARGE"),
         Failure::Network(message) => JsError::Error(message).with_code("ENETWORK"),
+        Failure::Auth(message) => JsError::Error(message).with_code("ERR_AUTH"),
     }
 }
 
@@ -193,6 +196,14 @@ impl HttpEngine {
             Some(id) => Some(jar(id)?),
             None => None,
         };
+        let auth = match init.auth_json.as_deref().filter(|j| !j.trim().is_empty()) {
+            Some(json) => Some(
+                serde_json::from_str::<crate::auth::dynamic::DynamicAuth>(json).map_err(|e| {
+                    JsError::Error(format!("Invalid auth: {e}")).with_code("ERR_INVALID_ARG_VALUE")
+                })?,
+            ),
+            None => None,
+        };
         let request_id = init.request_id;
         let input = transport::Input {
             method: init.method,
@@ -212,6 +223,7 @@ impl HttpEngine {
                 .map(|b| b as usize)
                 .unwrap_or(DEFAULT_MAX_BODY_BYTES),
             default_headers: init.default_headers.unwrap_or(true),
+            auth,
         };
 
         let token = CancellationToken::new();

@@ -150,6 +150,7 @@ fn input(method: &str, url: String) -> Input {
         jar: None,
         max_body_bytes: 1 << 20,
         default_headers: true,
+        auth: None,
     }
 }
 
@@ -347,4 +348,76 @@ async fn live_https_request_verifies_tls_and_negotiates_http2() {
 
     let bad = run(input("GET", "https://expired.badssl.com/".into())).await;
     assert!(matches!(bad, Err(Failure::Network(ref m)) if m.to_lowercase().contains("certificate")), "{bad:?}");
+}
+
+#[tokio::test]
+async fn answers_digest_challenges_and_reuses_the_nonce() {
+    use crate::auth::dynamic::{DigestSpec, DynamicAuth};
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let server = spawn_server(move |req| {
+        let auth = req.header("authorization").unwrap_or("").to_string();
+        log.lock().unwrap().push(auth.clone());
+        if auth.starts_with("Digest ") && auth.contains("username=\"alice\"") && auth.contains("response=") {
+            resp(200, "welcome")
+        } else {
+            Resp {
+                status: 401,
+                headers: vec![(
+                    "WWW-Authenticate".into(),
+                    "Digest realm=\"r\", qop=\"auth\", nonce=\"n1\", algorithm=SHA-256".into(),
+                )],
+                ..Default::default()
+            }
+        }
+    })
+    .await;
+    let mut req = input("GET", format!("{}/secret?x=1", server.base));
+    req.auth = Some(DynamicAuth::Digest(DigestSpec { username: "alice".into(), password: "pw".into() }));
+    let mut again = input("GET", format!("{}/secret?x=1", server.base));
+    again.auth = req.auth.clone();
+
+    let out = run(req).await.unwrap();
+    assert_eq!(out.status, 200);
+    assert_eq!(out.body, b"welcome");
+    let first_round: Vec<String> = seen.lock().unwrap().clone();
+    assert_eq!(first_round.len(), 2, "one challenge, one answer");
+    assert!(first_round[1].contains("uri=\"/secret?x=1\""));
+    assert!(first_round[1].contains("nc=00000001"));
+
+    // The next request answers the cached challenge without a 401.
+    let out = run(again).await.unwrap();
+    assert_eq!(out.status, 200);
+    let all = seen.lock().unwrap().clone();
+    assert_eq!(all.len(), 3);
+    assert!(all[2].contains("nc=00000002"));
+}
+
+#[tokio::test]
+async fn signs_each_hop_to_the_original_origin_only() {
+    use crate::auth::dynamic::{AwsSpec, DynamicAuth};
+    let other = spawn_server(|req| resp(200, req.header("authorization").unwrap_or("none"))).await;
+    let other_base = other.base.clone();
+    let origin = spawn_server(move |req| match req.path.as_str() {
+        "/go" => redirect(302, &format!("{other_base}/elsewhere")),
+        _ => resp(200, req.header("authorization").unwrap_or("none")),
+    })
+    .await;
+    let aws = Some(DynamicAuth::Awsv4(AwsSpec {
+        access_key: "AKID".into(),
+        secret_key: "secret".into(),
+        region: "eu-west-1".into(),
+        service: "execute-api".into(),
+        ..Default::default()
+    }));
+    let mut direct = input("POST", format!("{}/sign", origin.base));
+    direct.body = Some(bytes::Bytes::from_static(b"{}"));
+    direct.auth = aws.clone();
+    let body = String::from_utf8(run(direct).await.unwrap().body).unwrap();
+    assert!(body.starts_with("AWS4-HMAC-SHA256 Credential=AKID/"), "{body}");
+    assert!(body.contains("/eu-west-1/execute-api/aws4_request"));
+
+    let mut away = input("GET", format!("{}/go", origin.base));
+    away.auth = aws;
+    assert_eq!(run(away).await.unwrap().body, b"none");
 }

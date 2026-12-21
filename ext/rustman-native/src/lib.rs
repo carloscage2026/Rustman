@@ -1,6 +1,7 @@
 use nsh_core::prelude::*;
 
 mod actor;
+mod auth;
 mod body;
 mod checks;
 mod db;
@@ -394,12 +395,48 @@ fn register(registry: &mut Registry) {
         .module::<body::js::BodyFormat>()
         .module::<http::js::HttpEngine>()
         .module::<checks::js::Checks>()
+        .module::<auth::js::AuthSigner>()
+        .module::<auth::js::OAuthCallback>()
         .class::<body::js::BodyDocument>();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_v1_files_to_v2_with_a_backup_first() {
+        let dir = std::env::temp_dir().join(format!("rustman-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rustman.db");
+        {
+            // What Rustman 1.7 wrote: schema v1.
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(&schema::v1_sql_for_tests()).unwrap();
+            conn.pragma_update(None, "user_version", 1_i64).unwrap();
+            conn.execute(
+                "INSERT INTO collections (id, name, sort_order, created_at, updated_at) VALUES ('c1', 'Old', 0, 1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = db::open_connection(path.to_str().unwrap()).unwrap();
+        assert_eq!(schema::user_version(&conn).unwrap(), schema::CURRENT_SCHEMA_VERSION);
+        let auth: String = conn
+            .query_row("SELECT auth_json FROM collections WHERE id = 'c1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(auth, "");
+        let backups: Vec<_> = std::fs::read_dir(dir.join("backups")).unwrap().collect();
+        assert_eq!(backups.len(), 1);
+        let name = backups[0].as_ref().unwrap().file_name().into_string().unwrap();
+        assert!(name.starts_with("rustman-v1-before-v2-"), "{name}");
+        drop(conn);
+        // Opening a current database makes no further backup.
+        db::open_connection(path.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read_dir(dir.join("backups")).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use crate::types::ScriptConfigDto;
 
     fn sample_draft(name: &str, method: &str, url: &str) -> serde_json::Value {
@@ -442,6 +479,7 @@ mod tests {
                         pre_request: "console.log('audit')".into(),
                         post_response: "".into(),
                     }),
+                    auth: None,
                 }],
                 requests: vec![CollectionRequestItemDto {
                     id: "req_mid".into(),
@@ -450,6 +488,7 @@ mod tests {
                     updated_at: 100,
                 }],
                 scripts: None,
+                auth: Some(serde_json::json!({ "type": "bearer", "bearerToken": "{{adminToken}}" })),
             }],
             requests: vec![CollectionRequestItemDto {
                 id: "req_root".into(),
@@ -461,6 +500,7 @@ mod tests {
                 pre_request: "pm.variables.set('a', '1')".into(),
                 post_response: "pm.test('ok', () => {})".into(),
             }),
+            auth: Some(serde_json::json!({ "type": "basic", "basicUsername": "u", "basicPassword": "p" })),
             variables: Some(vec![EnvVariableDto {
                 id: "var_c1".into(),
                 key: "colVar".into(),
@@ -478,6 +518,9 @@ mod tests {
         assert!(loaded.initialized);
         assert_eq!(loaded.collections.len(), 1);
         let c = &loaded.collections[0];
+        assert_eq!(c.auth.as_ref().unwrap()["type"], "basic");
+        assert_eq!(c.folders[0].auth.as_ref().unwrap()["bearerToken"], "{{adminToken}}");
+        assert!(c.folders[0].folders[0].auth.is_none());
         assert_eq!(c.name, "Users API");
         assert_eq!(c.requests.len(), 1);
         assert_eq!(c.folders.len(), 1);
@@ -670,6 +713,7 @@ mod tests {
             }],
             scripts: None,
             variables: None,
+            auth: None,
             created_at: 300,
             updated_at: 300,
         };

@@ -26,6 +26,22 @@ tower-layer = "0.3"
 tower-service = "0.3"
 url = "2"
 
+# Request signing: Digest, AWS SigV4, Hawk, OAuth 1.0a, JWT (pure Rust).
+base64 = "0.22"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+hmac = "0.13"
+md-5 = "0.11"
+p256 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8"] }
+p384 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8"] }
+p521 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8"] }
+percent-encoding = "2"
+pkcs1 = { version = "0.8", features = ["pem"] }
+pkcs8 = { version = "0.11", features = ["pem"] }
+# Pinned to the release candidate nsh's JS engine already links (one 0.10.x per build).
+rsa = "=0.10.0-rc.19"
+sha1 = "0.11"
+sha2 = "0.11"
+
 # Declarative assertions and extractors.
 jsonschema = { version = "0.67", default-features = false }
 regex = "1"

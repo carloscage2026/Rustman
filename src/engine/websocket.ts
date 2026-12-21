@@ -9,7 +9,7 @@ import type {
 } from "../types/models";
 import { createId } from "../types/models";
 import { mergeCookieHeaderValue } from "./format";
-import { encodeBase64Utf8 } from "./http";
+import { applySimpleAuth } from "./auth";
 import { appendQueryParamToUrl, normalizeWebSocketUrl } from "./url";
 import {
   findUnresolvedVariables,
@@ -311,16 +311,8 @@ function buildWebSocketTargetUrl(
     targetUrl = resolvedDraft.url;
   }
 
-  if (
-    resolvedDraft.auth.type === "apikey" &&
-    resolvedDraft.auth.apiKeyIn === "query" &&
-    resolvedDraft.auth.apiKeyName.trim().length > 0
-  ) {
-    targetUrl = appendQueryParamToUrl(
-      targetUrl,
-      resolvedDraft.auth.apiKeyName.trim(),
-      resolvedDraft.auth.apiKeyValue,
-    );
+  for (const q of applySimpleAuth(resolvedDraft.auth).query) {
+    targetUrl = appendQueryParamToUrl(targetUrl, q.key, q.value);
   }
 
   return normalizeWebSocketUrl(targetUrl);
@@ -384,6 +376,7 @@ export function appendJarCookies(headers: Record<string, string>, jarCookies: st
 export function prepareWebSocketHandshake(
   draft: RequestDraft,
   variables: Record<string, string> = {},
+  extraAuthHeaders: { name: string; value: string }[] = [],
 ): PreparedWebSocketHandshake {
   const resolved = interpolateDraft(draft, variables);
   const targetUrl = buildWebSocketTargetUrl(draft, resolved, variables);
@@ -448,31 +441,12 @@ export function prepareWebSocketHandshake(
     }
   }
 
-  // Apply authentication headers when not explicitly overridden
-  if (
-    resolved.auth.type === "bearer" &&
-    resolved.auth.bearerToken.length > 0 &&
-    !canonicalKeyByLower.has("authorization")
-  ) {
-    setOrAppendHeader("Authorization", `Bearer ${resolved.auth.bearerToken}`);
-  } else if (
-    resolved.auth.type === "basic" &&
-    (resolved.auth.basicUsername.length > 0 ||
-      resolved.auth.basicPassword.length > 0) &&
-    !canonicalKeyByLower.has("authorization")
-  ) {
-    const encoded = encodeBase64Utf8(
-      `${resolved.auth.basicUsername}:${resolved.auth.basicPassword}`,
-    );
-    setOrAppendHeader("Authorization", `Basic ${encoded}`);
-  } else if (
-    resolved.auth.type === "apikey" &&
-    resolved.auth.apiKeyIn === "header" &&
-    resolved.auth.apiKeyName.trim().length > 0
-  ) {
-    const keyName = resolved.auth.apiKeyName.trim();
-    if (!canonicalKeyByLower.has(keyName.toLowerCase())) {
-      setOrAppendHeader(keyName, resolved.auth.apiKeyValue);
+  // Auth headers unless the request sets them itself. OAuth 2.0 and JWT
+  // tokens arrive here as `extraAuthHeaders` (they are fetched or signed
+  // asynchronously before the handshake).
+  for (const h of [...applySimpleAuth(resolved.auth).headers, ...extraAuthHeaders]) {
+    if (!canonicalKeyByLower.has(h.name.toLowerCase())) {
+      setOrAppendHeader(h.name, h.value);
     }
   }
 

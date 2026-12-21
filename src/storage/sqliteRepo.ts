@@ -25,6 +25,7 @@ import type {
 } from "../types/models";
 import {
   DEFAULT_HISTORY_LIMIT,
+  cloneAuth,
   cloneRequestDraft,
   ensureScripts,
 } from "../types/models";
@@ -140,6 +141,7 @@ export function sanitizeFolderForPersist(
       updatedAt: r.updatedAt,
     })),
     scripts: ensureScripts(folder.scripts),
+    ...(folder.auth ? { auth: cloneAuth(folder.auth) } : {}),
   };
 }
 
@@ -157,6 +159,7 @@ export function sanitizeCollectionForPersist(col: Collection): Collection {
     })),
     scripts: ensureScripts(col.scripts),
     variables: (col.variables ?? []).map((v) => ({ ...v })),
+    ...(col.auth ? { auth: cloneAuth(col.auth) } : {}),
     createdAt: col.createdAt,
     updatedAt: col.updatedAt,
   };
@@ -322,6 +325,7 @@ export function createSqliteWorkspaceRepository(
         folders: [],
         requests: [],
         scripts: ensureScripts(collection.scripts),
+        ...(collection.auth ? { auth: collection.auth } : {}),
         createdAt: collection.createdAt,
         updatedAt: collection.updatedAt,
       });
@@ -358,6 +362,7 @@ export function createSqliteWorkspaceRepository(
         folders: [],
         requests: [],
         scripts: ensureScripts(folder.scripts),
+        ...(folder.auth ? { auth: folder.auth } : {}),
       });
       await enqueue(() =>
         bridge.upsertFolder(
@@ -585,6 +590,7 @@ function upsertFolderRecursive(
         ...next[idx],
         name: folder.name,
         scripts: ensureScripts(folder.scripts),
+        auth: folder.auth ? cloneAuth(folder.auth) : undefined,
       };
       return { folders: next, done: true };
     }
@@ -605,6 +611,7 @@ function upsertFolderRecursive(
           ...sub[idx],
           name: folder.name,
           scripts: ensureScripts(folder.scripts),
+          auth: folder.auth ? cloneAuth(folder.auth) : undefined,
         };
         return { ...f, folders: sub };
       }
@@ -862,6 +869,7 @@ export function createLegacyAdapterWorkspaceRepository(
           name: collection.name,
           description: collection.description,
           scripts: ensureScripts(collection.scripts),
+          auth: collection.auth ? cloneAuth(collection.auth) : undefined,
           updatedAt: collection.updatedAt,
         };
       } else {
@@ -1111,7 +1119,7 @@ export function createLegacyAdapterWorkspaceRepository(
       return {
         dbPath: null,
         backend: adapter.backendName(),
-        schemaVersion: 1,
+        schemaVersion: 2,
         journalMode: "N/A",
         dbSizeBytes: serialized.length,
         walSizeBytes: 0,

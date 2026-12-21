@@ -6,7 +6,12 @@ import type {
   ResponseHeader,
 } from "../types/models";
 import { mergeCookieHeaderValue, parseSetCookieHeaders } from "./format";
+import type { AppliedAuth, AuthError, AuthRuntime } from "./auth";
+import { applyAuth, detectNativeAuthSigner, signUpFront } from "./auth";
 import type { TimedResponse } from "./transport";
+import { isNativeFetch } from "./transport";
+
+export { encodeBase64Utf8 } from "./auth";
 import { appendQueryParamToUrl, applyPathVariables, normalizeRequestUrl } from "./url";
 import {
   findUnresolvedVariables,
@@ -26,6 +31,8 @@ export interface ExecuteHttpOptions {
   signal?: AbortSignal;
   /** Optional fetch implementation override (primarily for deterministic testing). */
   fetchImpl?: typeof fetch;
+  /** OAuth 2.0 tokens and signing for the request's auth. */
+  auth?: AuthRuntime;
 }
 
 export type ExecuteHttpResult =
@@ -124,22 +131,11 @@ const HTTP_STATUS_TEXT: Record<number, string> = {
   504: "Gateway Timeout",
 };
 
-/**
- * Encodes an arbitrary UTF-8 string to Base64 without failing on non-Latin1 characters.
- */
-export function encodeBase64Utf8(input: string): string {
-  const bytes = new TextEncoder().encode(input);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
 function buildTargetUrl(
   rawDraft: RequestDraft,
   resolvedDraft: RequestDraft,
   variables: Record<string, string>,
+  authQuery: { key: string; value: string }[],
 ): string {
   if (!resolvedDraft.url.trim()) return "";
   const rawUrl = applyPathVariables(rawDraft.url, resolvedDraft.pathVariables);
@@ -166,19 +162,21 @@ function buildTargetUrl(
     targetUrl = resolvedUrl;
   }
 
-  if (
-    resolvedDraft.auth.type === "apikey" &&
-    resolvedDraft.auth.apiKeyIn === "query" &&
-    resolvedDraft.auth.apiKeyName.trim().length > 0
-  ) {
-    targetUrl = appendQueryParamToUrl(
-      targetUrl,
-      resolvedDraft.auth.apiKeyName.trim(),
-      resolvedDraft.auth.apiKeyValue,
-    );
+  for (const q of authQuery) {
+    targetUrl = appendQueryParamToUrl(targetUrl, q.key, q.value);
   }
 
   return normalizeRequestUrl(targetUrl);
+}
+
+/** The bytes a request-dependent signature covers; `null` when the body cannot be read up front. */
+async function bodyBytesForSigning(body: BodyInit | null | undefined): Promise<Uint8Array | null> {
+  if (body === undefined || body === null) return new Uint8Array(0);
+  if (typeof body === "string") return new TextEncoder().encode(body);
+  if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
+    return new TextEncoder().encode(body.toString());
+  }
+  return null;
 }
 
 function validateHttpUrl(url: string): string | null {
@@ -257,7 +255,24 @@ export async function executeHttpRequest(
 ): Promise<ExecuteHttpResult> {
   const variables = options?.variables ?? {};
   const resolved = interpolateDraft(draft, variables);
-  const targetUrl = buildTargetUrl(draft, resolved, variables);
+
+  let applied: AppliedAuth;
+  try {
+    applied = await applyAuth(resolved.auth, options?.auth);
+  } catch (err) {
+    return {
+      ok: false,
+      resolvedUrl: buildTargetUrl(draft, resolved, variables, []),
+      error: {
+        kind: "unknown",
+        message: err instanceof Error ? err.message : String(err),
+        ...((err as AuthError | null)?.code ? { code: (err as AuthError).code } : {}),
+        elapsedMs: 0,
+        timestamp: Date.now(),
+      },
+    };
+  }
+  const targetUrl = buildTargetUrl(draft, resolved, variables, applied.query);
 
   if (!targetUrl) {
     return {
@@ -312,31 +327,10 @@ export async function executeHttpRequest(
       }
     }
 
-    // Apply authentication headers when not explicitly overridden
-    if (
-      resolved.auth.type === "bearer" &&
-      resolved.auth.bearerToken.length > 0 &&
-      !explicitHeaderNames.has("authorization")
-    ) {
-      headers.set("Authorization", `Bearer ${resolved.auth.bearerToken}`);
-    } else if (
-      resolved.auth.type === "basic" &&
-      (resolved.auth.basicUsername.length > 0 ||
-        resolved.auth.basicPassword.length > 0) &&
-      !explicitHeaderNames.has("authorization")
-    ) {
-      const encoded = encodeBase64Utf8(
-        `${resolved.auth.basicUsername}:${resolved.auth.basicPassword}`,
-      );
-      headers.set("Authorization", `Basic ${encoded}`);
-    } else if (
-      resolved.auth.type === "apikey" &&
-      resolved.auth.apiKeyIn === "header" &&
-      resolved.auth.apiKeyName.trim().length > 0
-    ) {
-      const keyName = resolved.auth.apiKeyName.trim();
-      if (!explicitHeaderNames.has(keyName.toLowerCase())) {
-        headers.set(keyName, resolved.auth.apiKeyValue);
+    // Auth headers unless the request sets them itself
+    for (const h of applied.headers) {
+      if (!explicitHeaderNames.has(h.name.toLowerCase())) {
+        headers.set(h.name, h.value);
       }
     }
 
@@ -436,18 +430,50 @@ export async function executeHttpRequest(
     init.body = body;
   }
 
+  const fetchFn = options?.fetchImpl ?? fetch;
+  let fetchUrl = targetUrl;
+  if (applied.dynamic) {
+    if (isNativeFetch(fetchFn)) {
+      // The engine signs every hop with the body as sent.
+      (init as RequestInit & { rustmanAuth?: string }).rustmanAuth = JSON.stringify(applied.dynamic);
+    } else {
+      try {
+        const signer = options?.auth?.signer !== undefined ? options.auth.signer : detectNativeAuthSigner();
+        const signed = await signUpFront(
+          applied.dynamic,
+          { method, url: targetUrl, headers: snapshotHeaders(headers) },
+          await bodyBytesForSigning(init.body),
+          signer,
+        );
+        for (const h of signed.headers) headers.set(h.name, h.value);
+        if (signed.url) fetchUrl = signed.url;
+        if (signed.bodyText !== undefined) init.body = signed.bodyText;
+      } catch (err) {
+        return {
+          ok: false,
+          resolvedUrl: targetUrl,
+          error: {
+            kind: "unknown",
+            message: err instanceof Error ? err.message : String(err),
+            elapsedMs: 0,
+            timestamp: Date.now(),
+          },
+        };
+      }
+    }
+  }
+
   const sentRequest: SentRequestSnapshot = {
     method,
-    url: targetUrl,
+    url: fetchUrl,
     headers: snapshotHeaders(headers),
     bodyPreview: buildBodyPreview(resolved, canHaveBody),
   };
 
-  const fetchFn = options?.fetchImpl ?? fetch;
   const t0 = performance.now();
 
   try {
-    const resp = await fetchFn(targetUrl, init);
+    const resp = await fetchFn(fetchUrl, init);
     const bytes =
       typeof resp.bytes === "function"
         ? await resp.bytes()

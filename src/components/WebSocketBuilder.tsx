@@ -34,18 +34,10 @@ import {
   Visible,
 } from "./ui";
 import type { DropdownOption } from "./ui";
+import { AuthEditor } from "./AuthEditor";
 
-const AUTH_TYPE_OPTIONS: readonly DropdownOption[] = [
-  { value: "none", label: "No Auth" },
-  { value: "bearer", label: "Bearer Token" },
-  { value: "basic", label: "Basic Auth" },
-  { value: "apikey", label: "API Key" },
-];
-
-const API_KEY_IN_OPTIONS: readonly DropdownOption[] = [
-  { value: "header", label: "Header" },
-  { value: "query", label: "Query Params" },
-];
+/** Handshakes carry headers and query parameters; per-request signatures do not apply. */
+const WS_AUTH_TYPES: readonly AuthType[] = ["inherit", "none", "bearer", "basic", "apikey", "oauth2", "jwt"];
 
 const MESSAGE_FORMATS: ReadonlyArray<{ value: WsMessageFormat; label: string }> = [
   { value: "text", label: "Text" },
@@ -70,7 +62,6 @@ const CLOSE_CODE_PRESETS: ReadonlyArray<{ label: string; code: number }> = [
 
 export function WebSocketBuilder() {
   const ws = useWorkspace();
-  const maskSecrets = signal(true);
   const messageJsonError = signal("");
   const rawCookieInput = signal("");
 
@@ -699,180 +690,14 @@ export function WebSocketBuilder() {
           testID="ws-pane-auth"
           class="flex-col flex-1 gap-2.5"
         >
-          <View class="flex-row items-center justify-between gap-2 border-b border-border pb-2">
-            <View class="flex-row items-center gap-2.5">
-              <Text class="text-xs font-medium text-muted-foreground">
-                Auth Type
-              </Text>
-              <DropdownMenu
-                triggerTestID="ws-auth-type-select"
-                optionTestIDPrefix="ws-auth-type-opt"
-                options={AUTH_TYPE_OPTIONS}
-                value={draft().auth.type}
-                onChange={(val) =>
-                  ws.updateActiveDraft((d) => ({
-                    ...d,
-                    auth: { ...d.auth, type: val as AuthType },
-                  }))
-                }
-                triggerClass="w-[156px]"
-              />
-            </View>
-            <View class={draft().auth.type !== "none" ? "" : "hidden"}>
-              <AppButton
-                testID="ws-auth-secret-toggle"
-                label={maskSecrets() ? "Show Secret" : "Hide Secret"}
-                variant="ghost"
-                size="xs"
-                onPress={() => maskSecrets.update((v) => !v)}
-              />
-            </View>
-          </View>
-
-          <Scroll bounces={false} class="flex-1">
-            <View class="flex-col gap-3 max-w-[560px] py-1">
-              <Visible when={draft().auth.type === "none"}>
-                <Text class="text-xs text-muted-foreground">
-                  No authentication header or query parameter will be added to the WebSocket handshake.
-                </Text>
-              </Visible>
-
-              <Visible
-                when={draft().auth.type === "bearer"}
-                class="flex-col gap-1.5"
-              >
-                <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                  Bearer Token
-                </Text>
-                <Input
-                  testID="ws-auth-bearer-input"
-                  value={draft().auth.bearerToken}
-                  placeholder="Enter token or {{token}}"
-                  masked={maskSecrets()}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  onChange={({ value }) =>
-                    ws.updateActiveDraft((d) => ({
-                      ...d,
-                      auth: { ...d.auth, bearerToken: value },
-                    }))
-                  }
-                  class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                />
-              </Visible>
-
-              <Visible
-                when={draft().auth.type === "basic"}
-                class="flex-col gap-2.5"
-              >
-                <View class="flex-col gap-1">
-                  <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                    Username
-                  </Text>
-                  <Input
-                    testID="ws-auth-basic-user"
-                    value={draft().auth.basicUsername}
-                    placeholder="Username"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    onChange={({ value }) =>
-                      ws.updateActiveDraft((d) => ({
-                        ...d,
-                        auth: { ...d.auth, basicUsername: value },
-                      }))
-                    }
-                    class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                  />
-                </View>
-                <View class="flex-col gap-1">
-                  <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                    Password
-                  </Text>
-                  <Input
-                    testID="ws-auth-basic-pass"
-                    value={draft().auth.basicPassword}
-                    placeholder="Password"
-                    masked={maskSecrets()}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    onChange={({ value }) =>
-                      ws.updateActiveDraft((d) => ({
-                        ...d,
-                        auth: { ...d.auth, basicPassword: value },
-                      }))
-                    }
-                    class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                  />
-                </View>
-              </Visible>
-
-              <Visible
-                when={draft().auth.type === "apikey"}
-                class="flex-col gap-2.5"
-              >
-                <View class="flex-row items-end gap-2">
-                  <View class="flex-col flex-1 gap-1">
-                    <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                      Key
-                    </Text>
-                    <Input
-                      testID="ws-auth-apikey-name"
-                      value={draft().auth.apiKeyName}
-                      placeholder="X-API-Key"
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      onChange={({ value }) =>
-                        ws.updateActiveDraft((d) => ({
-                          ...d,
-                          auth: { ...d.auth, apiKeyName: value },
-                        }))
-                      }
-                      class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                    />
-                  </View>
-                  <View class="flex-col flex-1 gap-1">
-                    <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                      Value
-                    </Text>
-                    <Input
-                      testID="ws-auth-apikey-value"
-                      value={draft().auth.apiKeyValue}
-                      placeholder="Enter key value"
-                      masked={maskSecrets()}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      onChange={({ value }) =>
-                        ws.updateActiveDraft((d) => ({
-                          ...d,
-                          auth: { ...d.auth, apiKeyValue: value },
-                        }))
-                      }
-                      class="rounded border border-input bg-card px-2.5 py-1.5 text-xs font-mono text-foreground"
-                    />
-                  </View>
-                  <View class="flex-col gap-1">
-                    <Text class="text-[11px] font-semibold text-muted-foreground uppercase">
-                      Add To
-                    </Text>
-                    <DropdownMenu
-                      triggerTestID="ws-auth-apikey-in-select"
-                      optionTestIDPrefix="ws-auth-apikey-in-opt"
-                      options={API_KEY_IN_OPTIONS}
-                      value={draft().auth.apiKeyIn}
-                      onChange={(val) =>
-                        ws.updateActiveDraft((d) => ({
-                          ...d,
-                          auth: { ...d.auth, apiKeyIn: val as ApiKeyLocation },
-                        }))
-                      }
-                      triggerClass="w-[132px]"
-                      align="end"
-                    />
-                  </View>
-                </View>
-              </Visible>
-            </View>
-          </Scroll>
+          <AuthEditor
+            auth={draft().auth}
+            onChange={(auth) => ws.updateActiveDraft((d) => ({ ...d, auth }))}
+            allowInherit={Boolean(tab().collectionId) || draft().auth.type === "inherit"}
+            types={WS_AUTH_TYPES}
+            variables={() => ws.resolvedVariablesForActiveTab()}
+            testIDPrefix="ws-auth"
+          />
         </Visible>
 
         {/* 4. HEADERS */}

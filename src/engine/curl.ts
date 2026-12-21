@@ -8,6 +8,7 @@ import type {
 import {
   HTTP_METHODS,
   createBlankRequestDraft,
+  createDefaultAwsV4Auth,
   createFormDataRow,
   createKeyValueRow,
 } from "../types/models";
@@ -430,6 +431,9 @@ export function parseCurlCommand(input: string): RequestDraft {
   let basicUsername = "";
   let basicPassword = "";
   let hasBasicAuth = false;
+  let digestAuth = false;
+  let awsSigV4: string | null = null;
+  let oauth2Bearer: string | null = null;
 
   const setMethod = (rawMethod: string) => {
     const upper = rawMethod.trim().toUpperCase();
@@ -484,6 +488,12 @@ export function parseCurlCommand(input: string): RequestDraft {
         break;
       case "--form-string":
         formRows.push(parseFormField(value, false));
+        break;
+      case "--aws-sigv4":
+        awsSigV4 = value;
+        break;
+      case "--oauth2-bearer":
+        oauth2Bearer = value;
         break;
       case "-u":
       case "--user": {
@@ -564,6 +574,10 @@ export function parseCurlCommand(input: string): RequestDraft {
         forceGet = true;
         continue;
       }
+      if (flagName === "--digest") {
+        digestAuth = true;
+        continue;
+      }
 
       const isKnownValueFlag =
         flagName === "--request" ||
@@ -581,6 +595,8 @@ export function parseCurlCommand(input: string): RequestDraft {
         flagName === "--cookie" ||
         flagName === "--referer" ||
         flagName === "--max-time" ||
+        flagName === "--aws-sigv4" ||
+        flagName === "--oauth2-bearer" ||
         flagName === "--url";
 
       if (isKnownValueFlag || IGNORED_LONG_VALUE_FLAGS.has(flagName)) {
@@ -685,13 +701,35 @@ export function parseCurlCommand(input: string): RequestDraft {
     },
   });
 
-  if (hasBasicAuth) {
+  // Assigned by the flag handlers above (closures TypeScript does not track).
+  const sigv4Provider = awsSigV4 as string | null;
+  const bearerFlag = oauth2Bearer as string | null;
+  const wantsDigest = digestAuth as boolean;
+  if (sigv4Provider !== null) {
+    // `--aws-sigv4 "aws:amz:REGION:SERVICE"` with `-u ACCESS_KEY:SECRET_KEY`.
+    const [, , region, service] = sigv4Provider.split(":");
+    draft.auth = {
+      ...draft.auth,
+      type: "awsv4",
+      awsv4: {
+        ...createDefaultAwsV4Auth(),
+        accessKey: basicUsername,
+        secretKey: basicPassword,
+        ...(region ? { region } : {}),
+        ...(service ? { service } : {}),
+      },
+    };
+  } else if (hasBasicAuth && wantsDigest) {
+    draft.auth = { ...draft.auth, type: "digest", digest: { username: basicUsername, password: basicPassword } };
+  } else if (hasBasicAuth) {
     draft.auth = {
       ...draft.auth,
       type: "basic",
       basicUsername,
       basicPassword,
     };
+  } else if (bearerFlag !== null) {
+    draft.auth = { ...draft.auth, type: "bearer", bearerToken: bearerFlag };
   }
 
   // `-G` moves `-d` / `--data-urlencode` entries onto the URL query string
@@ -891,6 +929,22 @@ function buildExportUrl(
  * Generates an executable POSIX cURL command from a RequestDraft,
  * optionally interpolating environment variables.
  */
+/** A shell comment for auth a cURL command cannot carry (it is signed or fetched per request). */
+function curlAuthNote(type: string): string | null {
+  switch (type) {
+    case "hawk":
+      return "# Hawk auth is signed per request and is not part of this command.";
+    case "oauth1":
+      return "# OAuth 1.0 is signed per request and is not part of this command.";
+    case "jwt":
+      return "# The JWT is signed per request and is not part of this command.";
+    case "oauth2":
+      return "# The OAuth 2.0 access token comes from Rustman's token store and is not part of this command.";
+    default:
+      return null;
+  }
+}
+
 export function generateCurlCommand(
   draft: RequestDraft,
   variables?: Record<string, string>,
@@ -912,7 +966,24 @@ export function generateCurlCommand(
   }
 
   // Auth flags / headers
-  if (
+  const authNote = curlAuthNote(resolved.auth.type);
+  if (resolved.auth.type === "digest" && resolved.auth.digest) {
+    parts.push("--digest");
+    parts.push(`-u ${shellQuote(`${resolved.auth.digest.username}:${resolved.auth.digest.password}`)}`);
+  } else if (resolved.auth.type === "awsv4" && resolved.auth.awsv4) {
+    const aws = resolved.auth.awsv4;
+    parts.push(`--aws-sigv4 ${shellQuote(`aws:amz:${aws.region}:${aws.service}`)}`);
+    parts.push(`-u ${shellQuote(`${aws.accessKey}:${aws.secretKey}`)}`);
+    if (aws.sessionToken) parts.push(`-H ${shellQuote(`X-Amz-Security-Token: ${aws.sessionToken}`)}`);
+  } else if (
+    resolved.auth.type === "oauth2" &&
+    resolved.auth.oauth2?.accessToken &&
+    resolved.auth.oauth2.addTokenTo === "header" &&
+    !explicitHeaderNames.has("authorization")
+  ) {
+    const prefix = resolved.auth.oauth2.headerPrefix.trim();
+    parts.push(`-H ${shellQuote(`Authorization: ${prefix ? `${prefix} ` : ""}${resolved.auth.oauth2.accessToken}`)}`);
+  } else if (
     resolved.auth.type === "bearer" &&
     resolved.auth.bearerToken.length > 0 &&
     !explicitHeaderNames.has("authorization")
@@ -1016,8 +1087,11 @@ export function generateCurlCommand(
   const finalUrl = buildExportUrl(draft, resolved, variables);
   parts.push(shellQuote(finalUrl));
 
-  if (parts.length <= 4 && parts.join(" ").length <= 100) {
-    return parts.join(" ");
-  }
-  return `${parts[0]} ${parts[1]} \\\n  ${parts.slice(2).join(" \\\n  ")}`;
+  const command = (() => {
+    if (parts.length <= 4 && parts.join(" ").length <= 100) {
+      return parts.join(" ");
+    }
+    return `${parts[0]} ${parts[1]} \\\n  ${parts.slice(2).join(" \\\n  ")}`;
+  })();
+  return authNote && !command.startsWith("#") ? `${authNote}\n${command}` : command;
 }

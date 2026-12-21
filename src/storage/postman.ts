@@ -19,9 +19,11 @@ import type {
   RawBodyLanguage,
   ScriptConfig,
 } from "../types/models";
+import { exportPostmanAuthObject, parsePostmanAuthObject } from "./postmanAuth";
 import { checksToPostmanScript } from "./postmanChecks";
 import {
   HTTP_METHODS,
+  cloneAuth,
   createBlankRequestDraft,
   createDefaultAuth,
   createDefaultBody,
@@ -177,61 +179,18 @@ export function readAuthParams(raw: unknown): Record<string, string> {
   return result;
 }
 
+/**
+ * Rustman auth for a Postman `auth` object, for items outside a collection
+ * (history): a missing object copies `inherited`, or is none.
+ */
 export function parsePostmanAuth(
   raw: unknown,
   inherited?: AuthConfig,
   onWarning?: (message: string) => void,
 ): AuthConfig {
-  if (!isPlainObject(raw)) {
-    return inherited ? { ...inherited } : createDefaultAuth();
-  }
-  const obj = raw as PostmanAuthObject;
-  const authType = toStringOrEmpty(obj.type).trim().toLowerCase();
-
-  if (!authType) {
-    return inherited ? { ...inherited } : createDefaultAuth();
-  }
-
-  if (authType === "noauth" || authType === "none") {
-    return createDefaultAuth();
-  }
-
-  if (authType === "bearer") {
-    const map = readAuthParams(obj.bearer);
-    return {
-      ...createDefaultAuth(),
-      type: "bearer",
-      bearerToken: map.token ?? "",
-    };
-  }
-
-  if (authType === "basic") {
-    const map = readAuthParams(obj.basic);
-    return {
-      ...createDefaultAuth(),
-      type: "basic",
-      basicUsername: map.username ?? "",
-      basicPassword: map.password ?? "",
-    };
-  }
-
-  if (authType === "apikey") {
-    const map = readAuthParams(obj.apikey);
-    const keyIn = map.in?.trim().toLowerCase() === "query" ? "query" : "header";
-    return {
-      ...createDefaultAuth(),
-      type: "apikey",
-      apiKeyName: map.key || "X-API-Key",
-      apiKeyValue: map.value ?? "",
-      apiKeyIn: keyIn,
-    };
-  }
-
-  // Unsupported Postman auth types (oauth2, awsv4, digest, etc.) fall back cleanly
-  if (onWarning) {
-    onWarning(`Unsupported auth type "${authType}" defaulted to none`);
-  }
-  return createDefaultAuth();
+  const parsed = parsePostmanAuthObject(raw, "inherit", onWarning);
+  if (parsed.type === "inherit") return inherited ? cloneAuth(inherited) : createDefaultAuth();
+  return parsed;
 }
 
 export function parsePostmanHeaders(raw: unknown): KeyValueRow[] {
@@ -693,7 +652,8 @@ function parsePostmanRequestItem(
   const { headers, cookies } = extractCookieHeaderRows(
     parsePostmanHeaders(reqObj.header),
   );
-  const auth = parsePostmanAuth(reqObj.auth ?? entry.auth, inheritedAuth, scopedWarn);
+  // Items without auth inherit the folder's or collection's (kept on those, not copied here).
+  const auth = parsePostmanAuthObject(reqObj.auth ?? entry.auth, "inherit", scopedWarn);
   const body = parsePostmanBody(reqObj.body, headers, scopedWarn);
   const scripts = parsePostmanEvents(entry.event);
 
@@ -765,8 +725,8 @@ function parseItemList(
         ? (msg: string) => onWarning(`Folder "${folderName}": ${msg}`)
         : undefined;
       const folderAuth = entry.auth
-        ? parsePostmanAuth(entry.auth, inheritedAuth, folderWarn)
-        : inheritedAuth;
+        ? parsePostmanAuthObject(entry.auth, "inherit", folderWarn)
+        : undefined;
       const child = parseItemList(entry.item, folderAuth, now, onWarning);
       const folderScripts = parsePostmanEvents(entry.event);
       folders.push({
@@ -775,6 +735,7 @@ function parseItemList(
         folders: child.folders,
         requests: child.requests,
         scripts: folderScripts,
+        ...(folderAuth && folderAuth.type !== "inherit" ? { auth: folderAuth } : {}),
       });
       requestCount += child.requestCount;
     } else if (entry.request !== undefined && entry.request !== null) {
@@ -830,7 +791,7 @@ export function parsePostmanCollectionV2Object(
   const now = Date.now();
   const onWarning = options?.onWarning;
   const collectionAuth = doc.auth
-    ? parsePostmanAuth(doc.auth, undefined, onWarning)
+    ? parsePostmanAuthObject(doc.auth, "none", onWarning)
     : undefined;
   const { folders, requests, requestCount } = parseItemList(
     Array.isArray(doc.item) ? doc.item : [],
@@ -852,6 +813,7 @@ export function parsePostmanCollectionV2Object(
       requests,
       scripts: collectionScripts,
       variables: collectionVariables,
+      ...(collectionAuth ? { auth: collectionAuth } : {}),
       createdAt: now,
       updatedAt: now,
     },
@@ -980,38 +942,8 @@ function exportPostmanUrl(
   return result;
 }
 
-function exportPostmanAuth(auth: AuthConfig): Record<string, unknown> | undefined {
-  if (auth.type === "none") return undefined;
-
-  if (auth.type === "bearer") {
-    return {
-      type: "bearer",
-      bearer: [{ key: "token", value: auth.bearerToken, type: "string" }],
-    };
-  }
-
-  if (auth.type === "basic") {
-    return {
-      type: "basic",
-      basic: [
-        { key: "username", value: auth.basicUsername, type: "string" },
-        { key: "password", value: auth.basicPassword, type: "string" },
-      ],
-    };
-  }
-
-  if (auth.type === "apikey") {
-    return {
-      type: "apikey",
-      apikey: [
-        { key: "key", value: auth.apiKeyName, type: "string" },
-        { key: "value", value: auth.apiKeyValue, type: "string" },
-        { key: "in", value: auth.apiKeyIn, type: "string" },
-      ],
-    };
-  }
-
-  return undefined;
+function exportPostmanAuth(auth: AuthConfig | undefined): Record<string, unknown> | undefined {
+  return exportPostmanAuthObject(auth);
 }
 
 function exportPostmanBody(body: BodyConfig): Record<string, unknown> | undefined {
@@ -1173,6 +1105,10 @@ function exportFolder(folder: CollectionFolder): Record<string, unknown> {
       ...folder.requests.map(exportRequestItem),
     ],
   };
+  const auth = exportPostmanAuth(folder.auth);
+  if (auth) {
+    out.auth = auth;
+  }
   const events = exportPostmanEvents(folder.scripts);
   if (events) {
     out.event = events;
@@ -1209,6 +1145,10 @@ export function exportPostmanCollectionV21(collection: Collection): string {
   const variables = exportPostmanVariables(collection.variables);
   if (variables) {
     doc.variable = variables;
+  }
+  const auth = exportPostmanAuth(collection.auth);
+  if (auth) {
+    doc.auth = auth;
   }
 
   return JSON.stringify(doc, null, 2);

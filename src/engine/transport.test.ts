@@ -158,7 +158,7 @@ describe("native fetch adapter", () => {
 
   test("cancellation reaches the engine and engine errors map to request error kinds", async () => {
     let release: (() => void) | null = null;
-    const { bridge, cancelled } = fakeBridge(
+    const { bridge, calls, cancelled } = fakeBridge(
       () =>
         new Promise<HttpResponseOut>((_resolve, reject) => {
           release = () => reject(Object.assign(new Error("Request cancelled."), { code: "ERR_ABORTED" }));
@@ -169,7 +169,8 @@ describe("native fetch adapter", () => {
       fetchImpl: createNativeFetch(bridge),
       signal: ctrl.signal,
     });
-    await Promise.resolve();
+    // Abort once the request reached the engine (auth is resolved first).
+    while (calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
     ctrl.abort();
     expect(cancelled).toHaveLength(1);
     (release as (() => void) | null)?.();

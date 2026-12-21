@@ -11,12 +11,15 @@ import { computed, effect, List, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input, Tab, Tabs } from "nsh/base";
 import { useWorkspace } from "../types/contracts";
 import type {
+  AuthConfig,
   Collection,
   CollectionFolder,
   EnvVariable,
   ScriptConfig,
 } from "../types/models";
-import { createEnvVariable, ensureScripts } from "../types/models";
+import { createDefaultAuth, createEnvVariable, ensureScripts } from "../types/models";
+import { AUTH_TYPE_OPTIONS, buildLayeredVariableMap, resolveEffectiveAuth } from "../engine";
+import { AuthEditor } from "./AuthEditor";
 import { ScriptEditorPanel } from "./ScriptEditorPanel";
 import { AppButton, Visible } from "./ui";
 
@@ -38,7 +41,7 @@ function findFolderWithTrail(
 
 export function ScopeInspector() {
   const ws = useWorkspace();
-  const activeTab = signal<"scripts" | "variables">("scripts");
+  const activeTab = signal<"scripts" | "variables" | "auth">("scripts");
 
   const target = computed(() => ws.scopeInspector());
 
@@ -85,6 +88,43 @@ export function ScopeInspector() {
   const collectionVars = computed<EnvVariable[]>(
     () => targetCollection()?.variables ?? [],
   );
+
+  /** A folder without auth inherits; a collection without auth sends none. */
+  const scopeAuth = computed<AuthConfig>(() => {
+    const t = target();
+    const col = targetCollection();
+    if (!t || !col) return createDefaultAuth("none");
+    if (t.kind === "collection") return col.auth ?? createDefaultAuth("none");
+    return targetFolderInfo()?.folder.auth ?? createDefaultAuth("inherit");
+  });
+
+  const folderInheritedSummary = computed(() => {
+    const col = targetCollection();
+    const info = targetFolderInfo();
+    if (!col || !info) return "";
+    const parents = info.trail.slice(0, -1);
+    const { auth, source } = resolveEffectiveAuth(createDefaultAuth("inherit"), {
+      collection: col,
+      ancestorFolders: parents,
+    });
+    if (source.kind === "none") return "No parent folder or the collection sets auth, so none is sent.";
+    const label = AUTH_TYPE_OPTIONS.find((o) => o.value === auth.type)?.label ?? auth.type;
+    return `${label} from ${source.kind} "${source.name}"`;
+  });
+
+  const scopeVariables = () =>
+    buildLayeredVariableMap({
+      globals: ws.globals(),
+      collection: targetCollection()?.variables ?? [],
+      environment: ws.activeEnvironment(),
+    });
+
+  function handleAuthChange(next: AuthConfig) {
+    const t = target();
+    if (!t) return;
+    if (t.kind === "collection") ws.updateCollectionAuth(t.collectionId, next);
+    else ws.updateFolderAuth(t.collectionId, t.folderId, next);
+  }
 
   function handleScriptsChange(next: ScriptConfig) {
     const t = target();
@@ -184,6 +224,21 @@ export function ScopeInspector() {
             </Text>
           </Tab>
 
+          <Tab
+            testID="scope-tab-auth"
+            selected={activeTab() === "auth"}
+            onPress={() => activeTab.set("auth")}
+            class="flex-row items-center gap-1.5 pb-2 border-b-2 border-transparent selected:border-primary"
+          >
+            <Text
+              class={`text-xs font-medium ${
+                activeTab() === "auth" ? "text-foreground" : "text-muted-foreground"
+              }`}
+            >
+              Auth
+            </Text>
+          </Tab>
+
           <View class={isCollection() ? "flex-row" : "hidden"}>
             <Tab
               testID="scope-tab-variables"
@@ -232,6 +287,18 @@ export function ScopeInspector() {
               ? '// Collection Post-response script\n// Runs after every response in this collection'
               : '// Folder Post-response script\n// Runs after every response inside this folder'
           }
+        />
+      </Visible>
+
+      {/* Auth Panel */}
+      <Visible when={activeTab() === "auth"} testID="scope-pane-auth" class="flex-col flex-1">
+        <AuthEditor
+          auth={scopeAuth()}
+          onChange={handleAuthChange}
+          allowInherit={!isCollection()}
+          inheritedSummary={folderInheritedSummary()}
+          variables={scopeVariables}
+          testIDPrefix="scope-auth"
         />
       </Visible>
 

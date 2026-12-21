@@ -6,7 +6,7 @@
  * - Do NOT wrap in `<Window>` from `nsh/desktop`.
  */
 
-import { ErrorBoundary, keymap, mount, Text, View } from "nsh";
+import { ErrorBoundary, keymap, mount, openUrl, Text, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { ConsoleDrawer, StatusBar } from "./src/components/ConsoleDrawer";
 import { CookieManager } from "./src/components/CookieManager";
@@ -23,6 +23,8 @@ import { WebSocketMessagesViewer } from "./src/components/WebSocketMessagesViewe
 import { AppButton, ToastBanner, Visible } from "./src/components/ui";
 import { setupSingleInstanceLifecycle } from "./src/desktop/singleInstance";
 import { setupSystemTray } from "./src/desktop/tray";
+import { createOAuthStore, OAuthContext } from "./src/auth";
+import { TokenManager } from "./src/components/TokenManager";
 import { createNetworkStore, NetworkContext } from "./src/net";
 import { createWorkspaceStore } from "./src/state/workspace";
 import { WorkspaceContext } from "./src/types/contracts";
@@ -33,9 +35,17 @@ function WorkspaceShell() {
   const ws = createWorkspaceStore(undefined, {
     resolveFetch: () => network.fetchImpl(),
     cookieHeaderFor: (url) => network.cookieHeaderFor(url),
+    authRuntime: () => ({
+      oauth2Token: (config, ctx) => oauth.getToken(config, ctx),
+      interactive: true,
+    }),
   });
   const network = createNetworkStore({
     onNotify: (text, kind) => ws.showToast(text, kind),
+  });
+  const oauth = createOAuthStore({
+    fetchImpl: () => network.fetchImpl(),
+    openUrl: (url) => openUrl(url),
   });
   const updater = createUpdaterStore({
     onNotify: (text, kind) => ws.showToast(text, kind),
@@ -96,6 +106,7 @@ function WorkspaceShell() {
   return (
     <UpdaterContext.Provider value={updater}>
       <NetworkContext.Provider value={network}>
+      <OAuthContext.Provider value={oauth}>
       <WorkspaceContext.Provider value={ws}>
       <View
         testID="rustman-root"
@@ -166,6 +177,13 @@ function WorkspaceShell() {
                   >
                     <SettingsPanel />
                   </Visible>
+                  <Visible
+                    when={ws.mainView().kind === "tokens"}
+                    testID="workspace-tokens-pane"
+                    class="flex-col flex-1"
+                  >
+                    <TokenManager />
+                  </Visible>
                 </View>
               </View>
             </ResizablePanel>
@@ -189,6 +207,7 @@ function WorkspaceShell() {
         <ToastBanner />
       </View>
       </WorkspaceContext.Provider>
+      </OAuthContext.Provider>
       </NetworkContext.Provider>
     </UpdaterContext.Provider>
   );

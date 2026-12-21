@@ -36,6 +36,13 @@ export interface TimedResponse {
   timings?: HttpTimingBreakdown;
 }
 
+const NATIVE_FETCH = Symbol.for("rustman.nativeFetch");
+
+/** Whether `fn` came from `createNativeFetch` (it signs request-dependent auth itself). */
+export function isNativeFetch(fn: unknown): boolean {
+  return typeof fn === "function" && (fn as unknown as Record<symbol, unknown>)[NATIVE_FETCH] === true;
+}
+
 let requestCounter = 0;
 
 function nextRequestId(): string {
@@ -255,7 +262,7 @@ export function createNativeFetch(
   bridge: NativeHttpBridge,
   options: NativeFetchOptions = {},
 ): typeof fetch {
-  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  const nativeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const signal = init?.signal ?? undefined;
@@ -285,6 +292,7 @@ export function createNativeFetch(
           followRedirects: init?.redirect !== "manual",
           jarId: options.jarId ?? null,
           maxBodyBytes: options.maxBodyBytes ?? null,
+          authJson: (init as (RequestInit & { rustmanAuth?: string }) | undefined)?.rustmanAuth ?? null,
         },
         serialized.bytes,
       );
@@ -297,6 +305,8 @@ export function createNativeFetch(
       if (options.jarId) options.onJarChanged?.();
     }
   }) as typeof fetch;
+  Object.defineProperty(nativeFetch, NATIVE_FETCH, { value: true });
+  return nativeFetch;
 }
 
 /** NSH's fetch with the URL cache bypassed (NSURLSession would otherwise answer repeated GETs from it). */

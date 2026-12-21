@@ -234,7 +234,7 @@ describe("SQLite Native Persistent Storage", () => {
     // Status & Integrity Check
     const status = await ws.getDatabaseStatus();
     expect(status.backend).toBe("sqlite");
-    expect(status.schemaVersion).toBe(1);
+    expect(status.schemaVersion).toBe(2);
     expect(status.journalMode).toBe("WAL");
     expect(status.historyLimit).toBe(500);
     expect(status.counts.history).toBe(6);

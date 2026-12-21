@@ -12,7 +12,7 @@ Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS eng
 - **Methods:** `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS` (strictly omits request bodies on `GET`/`HEAD`).
 - **Bidirectional URL ↔ Query Params Sync:** Editing the URL updates the Params table and vice versa, preserving disabled parameters, hashes, duplicates, and `{{variable}}` templates.
 - **Custom Headers & Quick Presets:** Arbitrary CORS-free headers (`User-Agent`, `Cookie`, `Origin`, custom headers) plus one-click presets (`JSON`, `Accept */*`, `No-Cache`, `User-Agent`).
-- **Authentication:** `No Auth`, `Bearer Token`, `Basic Auth` (UTF-8 safe Base64), and `API Key` (injectable into Headers or Query Params), with secret visibility masking.
+- **Authentication:** `No Auth`, `Bearer Token`, `Basic Auth` (UTF-8 safe Base64), `API Key` (header or query), **OAuth 2.0** (authorization code with PKCE through a loopback redirect or a pasted one, client credentials, password, automatic refresh before expiry, token manager), **JWT Bearer** (HS/RS/PS/ES 256/384/512 from PEM keys), **HTTP Digest** (RFC 7616, answers the 401 challenge and reuses the nonce), **AWS Signature V4**, **Hawk** and **OAuth 1.0a** (HMAC, RSA, PLAINTEXT). Digest, SigV4, Hawk and OAuth 1.0a are signed by the Rust engine for every hop with the body as sent. Collections and folders have their own auth, which requests and subfolders set to **Inherit from parent** use; new requests in a collection inherit by default. Secrets are masked in the editor.
 - **Request Bodies:**
   - `None`
   - `Raw` (`JSON`, `Text`, `XML`, `HTML`) with **Beautify** and **Minify** JSON actions and inline syntax validation
@@ -62,6 +62,7 @@ Rustman/
 ├── nsh.json                               # NSH app manifest, icon, dark/light theme & capabilities
 ├── ext/rustman-native/src/http/           # Rust HTTP engine: transport, cookie jars, body decoding, timings
 ├── ext/rustman-native/src/checks/         # JSONPath / regex / JSON Schema assertions & extractors
+├── ext/rustman-native/src/auth/           # Digest, SigV4, Hawk, OAuth 1.0a, JWT signing & OAuth loopback listener
 ├── tsconfig.json                          # Extends generated .nsh/tsconfig.json
 └── src/
     ├── desktop/
@@ -71,10 +72,14 @@ Rustman/
     │   └── contracts.ts                   # StoreAdapter, WorkspaceStore & WorkspaceContext
     ├── net/
     │   └── networkStore.ts                # HTTP engine preference & persisted workspace cookie jar
+    ├── auth/
+    │   ├── oauth2.ts                      # OAuth 2.0 flows, PKCE & token requests
+    │   └── oauthStore.ts                  # Token store: refresh, single-flight, browser authorization
     ├── engine/
     │   ├── http.ts                        # Native CORS-free fetch execution, auth, body, timeout
     │   ├── transport.ts                   # Fetch adapters: Rustman HTTP engine & system stack
     │   ├── checks.ts                      # Assertion/extractor metadata & native evaluation
+    │   ├── auth.ts                        # Auth inheritance, static auth & request signing
     │   ├── requestExecution.ts            # Headless request preparation & run variable threading
     │   ├── collectionTree.ts              # Scope chains, request lookup & collection run order
     │   ├── variables.ts                   # {{variable}} map, interpolation & unresolved checks
@@ -99,6 +104,8 @@ Rustman/
         ├── ResponseViewer.tsx             # Status/metrics bar, Pretty/Raw/Headers/Cookies tabs
         ├── Modals.tsx                     # Import, Save Request, Export & Prompt modals
         ├── AssertionsEditor.tsx           # Assertions & variable extractors editor
+        ├── AuthEditor.tsx                 # Auth editor for requests, WebSockets, folders & collections
+        ├── TokenManager.tsx               # OAuth 2.0 token store view
         ├── CookieManager.tsx              # Workspace cookie jar viewer & editor
         ├── SettingsPanel.tsx              # App-wide settings (HTTP engine)
         ├── RequestResponse.test.tsx       # 6 Request/Response UI integration tests
@@ -172,5 +179,6 @@ Run the **Release** workflow manually from the GitHub Actions tab and choose:
 
 ## Platform Notes
 
+- Upgrading to schema v2 (collection and folder auth) first copies the database to `~/.rustman/backups/rustman-v1-before-v2-<time>.db`.
 - Persisted workspace data and exported files are stored in `~/.rustman` (`dataDir: "${homeDir}/.rustman"` in `nsh.json`).
 - All UI components are engineered to run cleanly on both macOS 14+ and macOS 13.7.x Ventura (`nsh 0.8.1`'s `nsh-macos-host`) by avoiding display-link animations, `NSView` teardown on interactive toggles, and rubber-band scroll bounce (`bounces={false}`).

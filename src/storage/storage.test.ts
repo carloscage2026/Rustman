@@ -581,7 +581,8 @@ describe("Postman Collection v2.1 Import & Export", () => {
     expect(r1.draft.method).toBe("GET");
     expect(r1.draft.url).toBe("https://example.com/items?page=2&sort=asc");
     expect(r1.draft.params).toHaveLength(2);
-    expect(r1.draft.auth).toMatchObject({
+    expect(r1.draft.auth.type).toBe("inherit");
+    expect(collection.auth).toMatchObject({
       type: "bearer",
       bearerToken: "col-inherited-token",
     });
@@ -605,7 +606,17 @@ describe("Postman Collection v2.1 Import & Export", () => {
       query: "query { viewer { id } }",
       variables: { limit: 5 },
     });
-    expect(r3.draft.auth.bearerToken).toBe("col-inherited-token");
+    expect(r3.draft.auth.type).toBe("inherit");
+
+    // Export keeps inheritance: no auth on inheriting requests, noauth where it stops.
+    const exported = JSON.parse(exportPostmanCollectionV21(collection)) as {
+      auth?: { type: string };
+      item: { name: string; request?: { auth?: { type: string } } }[];
+    };
+    const exportedItem = (name: string) => exported.item.find((i) => i.name === name)?.request;
+    expect(exported.auth?.type).toBe("bearer");
+    expect(exportedItem(r1.name)?.auth).toBeUndefined();
+    expect(exportedItem(r2.name)?.auth?.type).toBe("noauth");
   });
 
   test("throws clear validation errors on malformed Postman JSON", () => {

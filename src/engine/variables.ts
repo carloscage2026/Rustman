@@ -341,6 +341,15 @@ export function interpolateDraft(
     apiKeyName: interpolateString(cloned.auth.apiKeyName, variables),
     apiKeyValue: interpolateString(cloned.auth.apiKeyValue, variables),
   };
+  for (const key of ["digest", "oauth1", "oauth2", "awsv4", "hawk", "jwt"] as const) {
+    const settings = cloned.auth[key] as Record<string, unknown> | undefined;
+    if (!settings) continue;
+    const resolved: Record<string, unknown> = {};
+    for (const [field, value] of Object.entries(settings)) {
+      resolved[field] = typeof value === "string" ? interpolateString(value, variables) : value;
+    }
+    (cloned.auth as unknown as Record<string, unknown>)[key] = resolved;
+  }
   cloned.body = {
     ...cloned.body,
     raw: interpolateString(cloned.body.raw, variables),

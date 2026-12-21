@@ -1,4 +1,5 @@
 import { describe, expect, test } from "nsh/test";
+import { resolveEffectiveAuth } from "../engine/auth";
 import { deflateRawSync } from "zlib";
 import type {
   Collection,
@@ -363,24 +364,30 @@ describe("scanPostmanSources — collections, environments, globals, history", (
     expect(v21.hasScripts).toBe(true);
     expect(v21.collection.variables?.[1].secret).toBe(true);
 
-    // Inherited bearer auth on Root Health and Create Charge
-    expect(v21.collection.requests[0].draft.auth.type).toBe("bearer");
-    expect(v21.collection.requests[0].draft.auth.bearerToken).toBe("{{api_token}}");
-    expect(v21.collection.folders[0].requests[0].draft.auth.type).toBe("bearer");
+    // The collection keeps its bearer auth; Root Health and Create Charge inherit it
+    expect(v21.collection.auth?.type).toBe("bearer");
+    expect(v21.collection.auth?.bearerToken).toBe("{{api_token}}");
+    expect(v21.collection.requests[0].draft.auth.type).toBe("inherit");
+    expect(v21.collection.folders[0].requests[0].draft.auth.type).toBe("inherit");
+    expect(
+      resolveEffectiveAuth(v21.collection.folders[0].requests[0].draft.auth, {
+        collection: v21.collection,
+        ancestorFolders: [v21.collection.folders[0]],
+      }).auth.bearerToken,
+    ).toBe("{{api_token}}");
 
-    // Unsupported oauth2 auth on Issue Refund emits non-fatal warning
+    // OAuth 2.0 on Issue Refund is imported, not dropped
     const refundReq = v21.collection.folders[0].folders[0].requests[0];
-    expect(refundReq.draft.auth.type).toBe("none");
+    expect(refundReq.draft.auth.type).toBe("oauth2");
     expect(refundReq.draft.body.mode).toBe("raw");
     expect(refundReq.draft.body.rawLanguage).toBe("json");
-    expect(
-      scan.warnings.some((w) => w.message.includes('Unsupported auth type "oauth2"')),
-    ).toBe(true);
+    expect(scan.warnings.some((w) => w.message.includes("Unsupported auth type"))).toBe(false);
 
     const v20 = scan.collections[1];
     expect(v20.format).toBe("v2.0");
-    expect(v20.collection.requests[0].draft.auth.type).toBe("basic");
-    expect(v20.collection.requests[0].draft.auth.basicUsername).toBe("admin");
+    expect(v20.collection.auth?.type).toBe("basic");
+    expect(v20.collection.auth?.basicUsername).toBe("admin");
+    expect(v20.collection.requests[0].draft.auth.type).toBe("inherit");
     expect(v20.collection.requests[0].draft.body.mode).toBe("urlencoded");
   });
 

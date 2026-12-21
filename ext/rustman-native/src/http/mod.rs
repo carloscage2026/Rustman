@@ -6,7 +6,7 @@
 mod cookies;
 mod decode;
 pub mod js;
-mod runtime;
+pub(crate) mod runtime;
 mod timing;
 mod transport;
 

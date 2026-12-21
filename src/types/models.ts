@@ -54,8 +54,136 @@ export interface FormDataRow {
   file?: File | null;
 }
 
-export type AuthType = "none" | "bearer" | "basic" | "apikey";
+/** `inherit`: use the nearest folder's or the collection's auth. */
+export type AuthType =
+  | "none"
+  | "inherit"
+  | "bearer"
+  | "basic"
+  | "apikey"
+  | "digest"
+  | "oauth1"
+  | "oauth2"
+  | "awsv4"
+  | "hawk"
+  | "jwt";
 export type ApiKeyLocation = "header" | "query";
+
+export interface DigestAuthConfig {
+  username: string;
+  password: string;
+}
+
+export interface AwsV4AuthConfig {
+  accessKey: string;
+  secretKey: string;
+  sessionToken: string;
+  region: string;
+  service: string;
+  /** Sign `UNSIGNED-PAYLOAD` instead of the body's SHA-256. */
+  unsignedPayload: boolean;
+}
+
+export interface HawkAuthConfig {
+  id: string;
+  key: string;
+  algorithm: "sha256" | "sha1";
+  ext: string;
+  app: string;
+  dlg: string;
+  includePayloadHash: boolean;
+}
+
+export type OAuth1SignatureMethod =
+  | "HMAC-SHA1"
+  | "HMAC-SHA256"
+  | "HMAC-SHA512"
+  | "RSA-SHA1"
+  | "RSA-SHA256"
+  | "RSA-SHA512"
+  | "PLAINTEXT";
+
+export interface OAuth1AuthConfig {
+  consumerKey: string;
+  consumerSecret: string;
+  token: string;
+  tokenSecret: string;
+  signatureMethod: OAuth1SignatureMethod;
+  /** PEM, for the RSA methods. */
+  privateKey: string;
+  realm: string;
+  callback: string;
+  verifier: string;
+  version: string;
+  addParamsTo: "header" | "query" | "body";
+  includeBodyHash: boolean;
+}
+
+export type JwtAlgorithm =
+  | "HS256"
+  | "HS384"
+  | "HS512"
+  | "RS256"
+  | "RS384"
+  | "RS512"
+  | "PS256"
+  | "PS384"
+  | "PS512"
+  | "ES256"
+  | "ES384"
+  | "ES512";
+
+export interface JwtAuthConfig {
+  algorithm: JwtAlgorithm;
+  secret: string;
+  secretBase64: boolean;
+  /** PEM, for RS, PS and ES. */
+  privateKey: string;
+  /** Extra header members, as JSON. */
+  header: string;
+  /** Claims, as JSON. */
+  payload: string;
+  addTo: "header" | "query";
+  headerPrefix: string;
+  queryParamName: string;
+  autoIat: boolean;
+  /** `exp` this many seconds ahead when the payload has none (0: none). */
+  expiresIn: number;
+  autoJti: boolean;
+}
+
+export type OAuth2GrantType = "authorization_code" | "client_credentials" | "password";
+
+export interface OAuth2AuthConfig {
+  grantType: OAuth2GrantType;
+  authUrl: string;
+  accessTokenUrl: string;
+  /** Loopback URLs (`http://127.0.0.1:8765/callback`) are received in Rustman; others are pasted back. */
+  callbackUrl: string;
+  clientId: string;
+  clientSecret: string;
+  scope: string;
+  audience: string;
+  resource: string;
+  state: string;
+  username: string;
+  password: string;
+  usePkce: boolean;
+  pkceMethod: "S256" | "plain";
+  /** How the client authenticates at the token endpoint. */
+  clientAuth: "basic" | "body";
+  /** Extra `key=value` lines for the authorization request. */
+  extraAuthParams: string;
+  /** Extra `key=value` lines for token requests. */
+  extraTokenParams: string;
+  headerPrefix: string;
+  addTokenTo: "header" | "query";
+  queryParamName: string;
+  tokenName: string;
+  autoRefresh: boolean;
+  /** A token to send as is, instead of the token store's. */
+  accessToken: string;
+}
 
 export interface AuthConfig {
   type: AuthType;
@@ -65,6 +193,29 @@ export interface AuthConfig {
   apiKeyName: string;
   apiKeyValue: string;
   apiKeyIn: ApiKeyLocation;
+  digest?: DigestAuthConfig;
+  oauth1?: OAuth1AuthConfig;
+  oauth2?: OAuth2AuthConfig;
+  awsv4?: AwsV4AuthConfig;
+  hawk?: HawkAuthConfig;
+  jwt?: JwtAuthConfig;
+}
+
+/** An OAuth 2.0 access token in the token store. */
+export interface OAuth2Token {
+  id: string;
+  /** The configuration it belongs to (grant, token URL, client, scope, audience, resource). */
+  key: string;
+  name: string;
+  accessToken: string;
+  refreshToken?: string;
+  tokenType: string;
+  scope?: string;
+  /** Unix ms; `null`: no expiry given. */
+  expiresAt: number | null;
+  obtainedAt: number;
+  /** The token endpoint's JSON response. */
+  raw?: string;
 }
 
 export type BodyMode = "none" | "raw" | "urlencoded" | "formdata";
@@ -236,6 +387,7 @@ export type MainView =
   | { kind: "request" }
   | { kind: "scope"; target: ScopeInspectorTarget }
   | { kind: "cookies" }
+  | { kind: "tokens" }
   | { kind: "settings" };
 
 export const REQUEST_VIEW: MainView = { kind: "request" };
@@ -393,6 +545,8 @@ export type RequestErrorKind =
 export interface RequestExecutionError {
   kind: RequestErrorKind;
   message: string;
+  /** Machine-readable reason, e.g. `oauth2_interaction_required`. */
+  code?: string;
   elapsedMs: number;
   timestamp: number;
 }
@@ -445,6 +599,8 @@ export interface CollectionFolder {
   folders: CollectionFolder[];
   requests: CollectionRequestItem[];
   scripts?: ScriptConfig;
+  /** Auth for requests (and subfolders) that inherit theirs. */
+  auth?: AuthConfig;
 }
 
 export interface Collection {
@@ -455,6 +611,8 @@ export interface Collection {
   requests: CollectionRequestItem[];
   scripts?: ScriptConfig;
   variables?: EnvVariable[];
+  /** Auth for requests and folders that inherit theirs. */
+  auth?: AuthConfig;
   createdAt: number;
   updatedAt: number;
 }
@@ -704,15 +862,150 @@ function cloneOptionalRows<T extends object>(rows: T[] | undefined): T[] | undef
   return rows ? rows.map((r) => ({ ...r })) : undefined;
 }
 
-export function createDefaultAuth(): AuthConfig {
+export function createDefaultAuth(type: AuthType = "none"): AuthConfig {
   return {
-    type: "none",
+    type,
     bearerToken: "",
     basicUsername: "",
     basicPassword: "",
     apiKeyName: "X-API-Key",
     apiKeyValue: "",
     apiKeyIn: "header",
+  };
+}
+
+export function createDefaultDigestAuth(): DigestAuthConfig {
+  return { username: "", password: "" };
+}
+
+export function createDefaultAwsV4Auth(): AwsV4AuthConfig {
+  return { accessKey: "", secretKey: "", sessionToken: "", region: "us-east-1", service: "execute-api", unsignedPayload: false };
+}
+
+export function createDefaultHawkAuth(): HawkAuthConfig {
+  return { id: "", key: "", algorithm: "sha256", ext: "", app: "", dlg: "", includePayloadHash: false };
+}
+
+export function createDefaultOAuth1Auth(): OAuth1AuthConfig {
+  return {
+    consumerKey: "",
+    consumerSecret: "",
+    token: "",
+    tokenSecret: "",
+    signatureMethod: "HMAC-SHA1",
+    privateKey: "",
+    realm: "",
+    callback: "",
+    verifier: "",
+    version: "1.0",
+    addParamsTo: "header",
+    includeBodyHash: false,
+  };
+}
+
+export function createDefaultJwtAuth(): JwtAuthConfig {
+  return {
+    algorithm: "HS256",
+    secret: "",
+    secretBase64: false,
+    privateKey: "",
+    header: "{}",
+    payload: "{}",
+    addTo: "header",
+    headerPrefix: "Bearer",
+    queryParamName: "token",
+    autoIat: true,
+    expiresIn: 0,
+    autoJti: false,
+  };
+}
+
+export const DEFAULT_OAUTH2_CALLBACK_URL = "http://127.0.0.1:8765/callback";
+
+export function createDefaultOAuth2Auth(): OAuth2AuthConfig {
+  return {
+    grantType: "authorization_code",
+    authUrl: "",
+    accessTokenUrl: "",
+    callbackUrl: DEFAULT_OAUTH2_CALLBACK_URL,
+    clientId: "",
+    clientSecret: "",
+    scope: "",
+    audience: "",
+    resource: "",
+    state: "",
+    username: "",
+    password: "",
+    usePkce: true,
+    pkceMethod: "S256",
+    clientAuth: "basic",
+    extraAuthParams: "",
+    extraTokenParams: "",
+    headerPrefix: "Bearer",
+    addTokenTo: "header",
+    queryParamName: "access_token",
+    tokenName: "",
+    autoRefresh: true,
+    accessToken: "",
+  };
+}
+
+const AUTH_TYPES: ReadonlySet<string> = new Set([
+  "none",
+  "inherit",
+  "bearer",
+  "basic",
+  "apikey",
+  "digest",
+  "oauth1",
+  "oauth2",
+  "awsv4",
+  "hawk",
+  "jwt",
+]);
+
+function withDefaults<T extends object>(defaults: T, raw: unknown): T {
+  if (!raw || typeof raw !== "object") return { ...defaults };
+  const out = { ...defaults } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (key in out && typeof value === typeof out[key]) out[key] = value;
+  }
+  return out as T;
+}
+
+/** A complete auth config from stored or imported data; unknown types become `none`. */
+export function ensureAuth(raw?: Partial<AuthConfig> | null): AuthConfig {
+  const base = createDefaultAuth();
+  const type = typeof raw?.type === "string" && AUTH_TYPES.has(raw.type) ? raw.type : "none";
+  const flat = withDefaults(base, raw);
+  const out: AuthConfig = {
+    type,
+    bearerToken: flat.bearerToken,
+    basicUsername: flat.basicUsername,
+    basicPassword: flat.basicPassword,
+    apiKeyName: flat.apiKeyName,
+    apiKeyValue: flat.apiKeyValue,
+    apiKeyIn: flat.apiKeyIn === "query" ? "query" : "header",
+  };
+  if (raw?.digest) out.digest = withDefaults(createDefaultDigestAuth(), raw.digest);
+  if (raw?.oauth1) out.oauth1 = withDefaults(createDefaultOAuth1Auth(), raw.oauth1);
+  if (raw?.oauth2) out.oauth2 = withDefaults(createDefaultOAuth2Auth(), raw.oauth2);
+  if (raw?.awsv4) out.awsv4 = withDefaults(createDefaultAwsV4Auth(), raw.awsv4);
+  if (raw?.hawk) out.hawk = withDefaults(createDefaultHawkAuth(), raw.hawk);
+  if (raw?.jwt) out.jwt = withDefaults(createDefaultJwtAuth(), raw.jwt);
+  return out;
+}
+
+/** A deep copy (the per-type settings are objects too). */
+export function cloneAuth(auth: AuthConfig): AuthConfig {
+  return {
+    ...auth,
+    ...(auth.digest ? { digest: { ...auth.digest } } : {}),
+    ...(auth.oauth1 ? { oauth1: { ...auth.oauth1 } } : {}),
+    ...(auth.oauth2 ? { oauth2: { ...auth.oauth2 } } : {}),
+    ...(auth.awsv4 ? { awsv4: { ...auth.awsv4 } } : {}),
+    ...(auth.hawk ? { hawk: { ...auth.hawk } } : {}),
+    ...(auth.jwt ? { jwt: { ...auth.jwt } } : {}),
   };
 }
 
@@ -842,7 +1135,7 @@ export function createBlankRequestDraft(
     ...(overrides?.extractors ? { extractors: cloneOptionalRows(overrides.extractors) } : {}),
     headers: overrides?.headers ? overrides.headers.map((r) => ({ ...r })) : [],
     cookies: overrides?.cookies ? overrides.cookies.map((r) => ({ ...r })) : [],
-    auth: { ...createDefaultAuth(), ...(overrides?.auth ?? {}) },
+    auth: ensureAuth({ ...createDefaultAuth(), ...(overrides?.auth ?? {}) }),
     body: {
       ...createDefaultBody(),
       ...(overrides?.body ?? {}),
@@ -888,7 +1181,7 @@ export function cloneRequestDraft(
     ...(draft.extractors ? { extractors: cloneOptionalRows(draft.extractors) } : {}),
     headers: draft.headers.map((r) => ({ ...r })),
     cookies: (draft.cookies ?? []).map((r) => ({ ...r })),
-    auth: { ...draft.auth },
+    auth: cloneAuth(draft.auth),
     body: {
       mode: draft.body.mode,
       rawLanguage: draft.body.rawLanguage,

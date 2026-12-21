@@ -1,15 +1,16 @@
 import { batch, computed, signal } from "nsh";
 import {
+  appendJarCookies,
   applyQueryParamsToUrl,
   applyScopeMutations,
   buildLayeredVariableMap,
   buildVariableMap,
+  createExecutionContext,
   encodeWebSocketPayload,
   executeRequestWithScripts,
   generateCurlCommand,
-  createExecutionContext,
   hasScopeMutations,
-  appendJarCookies,
+  interpolateDraft,
   openWebSocketSession,
   parseCurlCommand,
   parseQueryParamsFromUrl,
@@ -18,11 +19,13 @@ import {
   syncPathVariables,
 } from "../engine";
 import type {
+  AuthRuntime,
   ExecuteWithScriptsResult,
   VariableMutationsBundle,
   WebSocketConnectFn,
   WebSocketSession,
 } from "../engine";
+import { DYNAMIC_AUTH_TYPES, applyAuth, resolveEffectiveAuth } from "../engine/auth";
 import {
   findRequestLocationInCollection,
   hasFolderId,
@@ -48,6 +51,7 @@ import type {
 } from "../types/contracts";
 import type { MigrationExecutionResult } from "../types/migration";
 import type {
+  AuthConfig,
   Collection,
   CollectionFolder,
   CollectionRequestItem,
@@ -86,10 +90,12 @@ import {
   cloneRequestDraft,
   createBlankRequestDraft,
   createBlankWebSocketDraft,
+  createDefaultAuth,
   createDefaultScripts,
   createDefaultWsTabRuntime,
   createId,
   createRequestTab,
+  ensureAuth,
   ensureScripts,
   ensureWebSocketConfig,
   isWebSocketDraft,
@@ -116,6 +122,8 @@ export interface WorkspaceStoreOptions {
   resolveFetch?: () => typeof fetch | undefined;
   /** Cookies of the HTTP engine's workspace jar for a WebSocket URL, added to the handshake. */
   cookieHeaderFor?: (url: string) => Promise<string>;
+  /** OAuth 2.0 tokens and signing for manual sends. */
+  authRuntime?: () => AuthRuntime | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -633,6 +641,7 @@ function normalizeFolder(raw: CollectionFolder): CollectionFolder {
         }))
       : [],
     scripts: ensureScripts(raw.scripts),
+    ...(raw.auth ? { auth: ensureAuth(raw.auth) } : {}),
   };
 }
 
@@ -659,6 +668,7 @@ function normalizeCollection(raw: Collection): Collection {
       : [],
     scripts: ensureScripts(raw.scripts),
     variables: normalizeEnvVarList(raw.variables),
+    ...(raw.auth ? { auth: ensureAuth(raw.auth) } : {}),
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : now,
   };
@@ -1352,6 +1362,7 @@ export function createWorkspaceStore(
         execOut = await executeRequestWithScripts({
           ...prepared.options,
           fetchImpl: options?.resolveFetch?.(),
+          ...(options?.authRuntime?.() ? { authRuntime: options.authRuntime() } : {}),
           signal: ctrl.signal,
           onConsoleEntry: (entry) => appendConsoleEntry(entry),
           onConsoleClear: () => clearConsole(),
@@ -1434,7 +1445,8 @@ export function createWorkspaceStore(
             elapsedMs: httpResult.response.elapsedMs,
             sizeBytes: httpResult.response.sizeBytes,
             errorMessage: null,
-            draft: cloneRequestDraft(draftSnapshot, true),
+            // The auth that was sent, so a replay does not depend on the collection.
+            draft: cloneRequestDraft(prepared.options.draft, true),
           });
         } else {
           if (tabStillOpen) {
@@ -1459,7 +1471,7 @@ export function createWorkspaceStore(
             elapsedMs: httpResult.error.elapsedMs,
             sizeBytes: 0,
             errorMessage: httpResult.error.message,
-            draft: cloneRequestDraft(draftSnapshot, true),
+            draft: cloneRequestDraft(prepared.options.draft, true),
           });
         }
       });
@@ -1498,9 +1510,30 @@ export function createWorkspaceStore(
         existing.forceDispose();
       }
 
-      const draftSnapshot = cloneRequestDraft(tab.draft, true);
+      const scopeChain = resolveRequestScopeChain(
+        collections(),
+        tab.collectionId,
+        tab.folderId,
+        tab.savedRequestId,
+      );
+      const tabDraft = cloneRequestDraft(tab.draft, true);
+      const draftSnapshot = { ...tabDraft, auth: resolveEffectiveAuth(tabDraft.auth, scopeChain).auth };
       const variables = resolvedVariablesForActiveTab();
-      const prepared = prepareWebSocketHandshake(draftSnapshot, variables);
+      let extraAuthHeaders: { name: string; value: string }[] = [];
+      if (draftSnapshot.auth.type === "oauth2" || draftSnapshot.auth.type === "jwt") {
+        try {
+          const resolvedAuth = interpolateDraft(draftSnapshot, variables).auth;
+          extraAuthHeaders = (await applyAuth(resolvedAuth, options?.authRuntime?.())).headers;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : String(err), "error");
+          return;
+        }
+        // The tab may have reconnected or closed meanwhile.
+        if (wsSeqByTab.get(tabId) !== seq || !tabs().some((t) => t.id === tabId)) return;
+      } else if (DYNAMIC_AUTH_TYPES.has(draftSnapshot.auth.type)) {
+        showToast("Digest, AWS Signature, Hawk and OAuth 1.0 are not applied to WebSocket handshakes.", "info");
+      }
+      const prepared = prepareWebSocketHandshake(draftSnapshot, variables, extraAuthHeaders);
 
       const appendTabWsMsg = (
         msg: WsMessageEntry,
@@ -2187,9 +2220,10 @@ export function createWorkspaceStore(
         return null;
       }
 
+      // New requests in a collection inherit its auth, as in Postman.
       const cloned = draft
         ? cloneRequestDraft(draft, true)
-        : createBlankRequestDraft();
+        : createBlankRequestDraft({ auth: createDefaultAuth("inherit") });
       const itemName =
         cloned.name.trim() ||
         (isWebSocketDraft(cloned) ? "Untitled WebSocket" : "Untitled Request");
@@ -2680,6 +2714,46 @@ export function createWorkspaceStore(
     // -----------------------------------------------------------------------
     // Collection / Folder Scripts, Variables & Scope Inspector
     // -----------------------------------------------------------------------
+
+    updateCollectionAuth(collectionId: string, auth: AuthConfig): void {
+      let changedIdx = -1;
+      let updatedCol: Collection | null = null;
+      const safe = ensureAuth(auth);
+      collections.update((list) =>
+        list.map((c, idx) => {
+          if (c.id !== collectionId) return c;
+          changedIdx = idx;
+          updatedCol = { ...c, auth: safe, updatedAt: Date.now() };
+          return updatedCol;
+        }),
+      );
+      if (updatedCol && changedIdx >= 0) {
+        const colToSave = updatedCol;
+        const order = changedIdx;
+        runPersist(() => repo.upsertCollection(colToSave, order));
+      }
+    },
+
+    updateFolderAuth(collectionId: string, folderId: string, auth: AuthConfig): void {
+      let updated = false;
+      const safe = ensureAuth(auth);
+      collections.update((list) =>
+        list.map((c) => {
+          if (c.id !== collectionId) return c;
+          const res = updateFolderInTree(c.folders, folderId, (folder) => ({ ...folder, auth: safe }));
+          if (!res.updated) return c;
+          updated = true;
+          return { ...c, folders: res.folders, updatedAt: Date.now() };
+        }),
+      );
+      if (updated) {
+        const updatedCol = collections().find((c) => c.id === collectionId);
+        const loc = updatedCol ? findFolderLocationInTree(updatedCol.folders, folderId, null) : null;
+        if (loc) {
+          runPersist(() => repo.upsertFolder(collectionId, loc.parentFolderId, loc.folder, loc.sortOrder));
+        }
+      }
+    },
 
     updateCollectionScripts(collectionId: string, scripts: ScriptConfig): void {
       let changedIdx = -1;

@@ -40,6 +40,7 @@ import {
   createId,
   createKeyValueRow,
 } from "../types/models";
+import type { AuthRuntime } from "./auth";
 import type { ChecksEvaluator } from "./checks";
 import { describeAssertion, detectNativeChecks, evaluateChecks } from "./checks";
 import { CryptoJS } from "./cryptoShim";
@@ -119,6 +120,8 @@ export interface ExecuteWithScriptsOptions {
   additionalExtractors?: ExtractorRule[];
   /** Evaluates declarative rules (default: the native `Checks` module). */
   checks?: ChecksEvaluator | null;
+  /** OAuth 2.0 tokens and signing for the request's auth. */
+  authRuntime?: AuthRuntime;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   scriptTimeoutMs?: number;
@@ -1760,6 +1763,7 @@ export async function executeRequestWithScripts(
     variables: finalVariables,
     signal: options.signal,
     fetchImpl: options.fetchImpl,
+    ...(options.authRuntime ? { auth: options.authRuntime } : {}),
   });
 
   emitNetworkEntry(

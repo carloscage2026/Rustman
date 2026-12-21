@@ -35,8 +35,35 @@ pub fn open_connection(db_path: &str) -> DbResult<Connection> {
     };
 
     configure_pragmas(&conn, is_mem)?;
+    if !is_mem {
+        backup_before_migration(&conn, Path::new(&normalized))?;
+    }
     schema::migrate(&mut conn)?;
     Ok(conn)
+}
+
+/// Copies a database that an older Rustman wrote to `backups/` next to it
+/// before migrating it, so a failed or unwanted upgrade can be undone.
+fn backup_before_migration(conn: &Connection, db_path: &Path) -> DbResult<()> {
+    let version = schema::user_version(conn)?;
+    if version == 0 || version >= schema::CURRENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let dir = db_path
+        .parent()
+        .map(|p| p.join("backups"))
+        .unwrap_or_else(|| Path::new("backups").to_path_buf());
+    std::fs::create_dir_all(&dir)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let target = dir.join(format!(
+        "rustman-v{version}-before-v{}-{stamp}.db",
+        schema::CURRENT_SCHEMA_VERSION
+    ));
+    conn.backup(rusqlite::DatabaseName::Main, &target, None)?;
+    Ok(())
 }
 
 fn configure_pragmas(conn: &Connection, is_mem: bool) -> DbResult<()> {

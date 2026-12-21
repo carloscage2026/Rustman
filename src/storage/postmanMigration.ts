@@ -11,6 +11,7 @@
 
 import * as fs from "fs/promises";
 import * as os from "os";
+import { parsePostmanAuthObject } from "./postmanAuth";
 import { inflateRawSync } from "zlib";
 import { applyQueryParamsToUrl, parseQueryParamsFromUrl } from "../engine";
 import type {
@@ -41,6 +42,7 @@ import type {
   ScriptConfig,
 } from "../types/models";
 import {
+  cloneAuth,
   cloneRequestDraft,
   createBlankRequestDraft,
   createDefaultAuth,
@@ -669,13 +671,18 @@ function parseV1Auth(
   inherited: AuthConfig | undefined,
   onWarning?: (msg: string) => void,
 ): AuthConfig {
+  void inherited;
   if (isPlainObject(rawAuth)) {
-    return parsePostmanAuth(rawAuth, inherited, onWarning);
+    return parsePostmanAuthObject(rawAuth, "inherit", onWarning);
   }
 
+  // No helper: the folder's or collection's auth applies.
   const helper = toStringOrEmpty(currentHelper).trim().toLowerCase();
-  if (!helper || helper === "normal" || helper === "none" || helper === "noauth") {
-    return inherited ? { ...inherited } : createDefaultAuth();
+  if (!helper || helper === "normal") {
+    return createDefaultAuth("inherit");
+  }
+  if (helper === "none" || helper === "noauth") {
+    return createDefaultAuth("none");
   }
 
   const attrs = isPlainObject(helperAttributes) ? helperAttributes : {};
@@ -959,7 +966,7 @@ function parsePostmanCollectionV1Object(
   };
 
   const collectionAuth = doc.auth
-    ? parsePostmanAuth(doc.auth, undefined, emitWarning)
+    ? parsePostmanAuthObject(doc.auth, "none", emitWarning)
     : undefined;
 
   const rawRequests = Array.isArray(doc.requests) ? doc.requests : [];
@@ -1028,8 +1035,8 @@ function parsePostmanCollectionV1Object(
     const folderName = toStringOrEmpty(fObj.name).trim() || "Untitled Folder";
     const folderWarn = (msg: string) => emitWarning(`Folder "${folderName}": ${msg}`);
     const folderAuth = fObj.auth
-      ? parsePostmanAuth(fObj.auth, inheritedAuth, folderWarn)
-      : inheritedAuth;
+      ? parsePostmanAuthObject(fObj.auth, "inherit", folderWarn)
+      : undefined;
 
     const requests: CollectionRequestItem[] = [];
     if (Array.isArray(fObj.order)) {
@@ -1065,6 +1072,7 @@ function parsePostmanCollectionV1Object(
       folders: subFolders,
       requests,
       scripts: parseV1Scripts(fObj),
+      ...(folderAuth && folderAuth.type !== "inherit" ? { auth: folderAuth } : {}),
     };
   }
 
@@ -1124,6 +1132,7 @@ function parsePostmanCollectionV1Object(
     requests: rootRequests,
     scripts,
     variables,
+    ...(collectionAuth ? { auth: collectionAuth } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -1618,6 +1627,7 @@ function cloneFolder(folder: CollectionFolder): CollectionFolder {
     folders: folder.folders.map(cloneFolder),
     requests: folder.requests.map(cloneRequestItem),
     ...(folder.scripts ? { scripts: ensureScripts(folder.scripts) } : {}),
+    ...(folder.auth ? { auth: cloneAuth(folder.auth) } : {}),
   };
 }
 
@@ -1630,6 +1640,7 @@ function cloneCollection(col: Collection): Collection {
     requests: col.requests.map(cloneRequestItem),
     ...(col.scripts ? { scripts: ensureScripts(col.scripts) } : {}),
     ...(col.variables ? { variables: col.variables.map(cloneEnvVariable) } : {}),
+    ...(col.auth ? { auth: cloneAuth(col.auth) } : {}),
     createdAt: col.createdAt,
     updatedAt: col.updatedAt,
   };

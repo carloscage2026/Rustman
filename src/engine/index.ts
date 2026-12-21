@@ -72,7 +72,8 @@ export type {
   XmlLineKind,
 } from "./structuredBody";
 export { generateCurlCommand, parseCurlCommand } from "./curl";
-export { encodeBase64Utf8, executeHttpRequest } from "./http";
+export { executeHttpRequest } from "./http";
+export { encodeBase64Utf8 } from "./auth";
 export type {
   ExecuteHttpOptions,
   ExecuteHttpResult,
@@ -155,3 +156,17 @@ export type {
 } from "./requestExecution";
 export { detectBodyLanguage } from "./bodyLanguage";
 export type { BodyLanguage } from "./bodyLanguage";
+export {
+  AUTH_TYPE_OPTIONS,
+  AuthError,
+  DYNAMIC_AUTH_TYPES,
+  applyAuth,
+  applySimpleAuth,
+  detectNativeAuthSigner,
+  dynamicAuthSpec,
+  resolveEffectiveAuth,
+  signUpFront,
+} from "./auth";
+export type { AppliedAuth, AuthRuntime, AuthSignerBridge, AuthSource, DynamicAuthSpec } from "./auth";
+export { createNativeFetch, isNativeFetch, serializeRequestBody, systemFetch } from "./transport";
+export type { NativeFetchOptions, NativeHttpBridge } from "./transport";

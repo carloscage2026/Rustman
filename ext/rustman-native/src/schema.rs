@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::DbResult;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS collections (
@@ -118,6 +118,21 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 "#;
 
+/// Collection and folder auth (inherited by requests set to `inherit`).
+const MIGRATION_V2_SQL: &str = r#"
+ALTER TABLE collections ADD COLUMN auth_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE folders ADD COLUMN auth_json TEXT NOT NULL DEFAULT '';
+"#;
+
+#[cfg(test)]
+pub fn v1_sql_for_tests() -> String {
+    MIGRATION_V1_SQL.to_string()
+}
+
+pub fn user_version(conn: &Connection) -> DbResult<i64> {
+    Ok(conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?)
+}
+
 pub fn migrate(conn: &mut Connection) -> DbResult<()> {
     let current_version: i64 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
     if current_version >= CURRENT_SCHEMA_VERSION {
@@ -128,6 +143,10 @@ pub fn migrate(conn: &mut Connection) -> DbResult<()> {
     if current_version < 1 {
         tx.execute_batch(MIGRATION_V1_SQL)?;
         tx.pragma_update(None, "user_version", 1_i64)?;
+    }
+    if current_version < 2 {
+        tx.execute_batch(MIGRATION_V2_SQL)?;
+        tx.pragma_update(None, "user_version", 2_i64)?;
     }
     tx.commit()?;
     Ok(())

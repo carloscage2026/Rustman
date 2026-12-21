@@ -10,6 +10,8 @@
 
 import type { Collection, EnvVariable, RequestDraft } from "../types/models";
 import { ensureScripts } from "../types/models";
+import type { AuthSource } from "./auth";
+import { resolveEffectiveAuth } from "./auth";
 import type { ResolvedScopeChain } from "./collectionTree";
 import { resolveRequestScopeChain } from "./collectionTree";
 import type {
@@ -58,6 +60,8 @@ export type PreparedExecutionOptions = Omit<
 
 export interface PreparedRequestExecution {
   scopeChain: ResolvedScopeChain;
+  /** Where the request's auth came from (`inherit` resolves to a folder's or the collection's). */
+  authSource: AuthSource;
   /** Collection whose variables the request reads and writes, or `null`. */
   collectionId: string | null;
   /** Collection variables the request starts from. */
@@ -194,7 +198,7 @@ export function prepareRequestExecution(args: {
   requestScopeId: string;
   context: RequestExecutionContext;
 }): PreparedRequestExecution {
-  const { collections, link, draft, requestScopeId, context } = args;
+  const { collections, link, requestScopeId, context } = args;
   const scopeChain = resolveRequestScopeChain(
     collections,
     link.collectionId,
@@ -203,9 +207,11 @@ export function prepareRequestExecution(args: {
   );
   const { preRequestChain, postResponseChain } = buildScriptChains(
     scopeChain,
-    draft,
+    args.draft,
     requestScopeId,
   );
+  const effective = resolveEffectiveAuth(args.draft.auth, scopeChain);
+  const draft = effective.source.kind === "request" ? args.draft : { ...args.draft, auth: effective.auth };
 
   const collection = scopeChain.collection;
   const baseCollectionVariables = collection
@@ -219,6 +225,7 @@ export function prepareRequestExecution(args: {
 
   return {
     scopeChain,
+    authSource: effective.source,
     collectionId: collection?.id ?? null,
     baseCollectionVariables,
     options: {
