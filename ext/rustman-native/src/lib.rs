@@ -1,6 +1,7 @@
 use nsh_core::prelude::*;
 
 mod actor;
+mod body;
 mod db;
 mod error;
 mod repo;
@@ -386,7 +387,10 @@ impl SqliteStore {
 
 #[native_module("rustman/native")]
 fn register(registry: &mut Registry) {
-    registry.module::<SqliteStore>();
+    registry
+        .module::<SqliteStore>()
+        .module::<body::js::BodyFormat>()
+        .class::<body::js::BodyDocument>();
 }
 
 #[cfg(test)]

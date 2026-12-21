@@ -4,65 +4,51 @@
  * CRITICAL NSH 0.8.1 + macOS 13.7.8 constraints obeyed strictly:
  * - Never uses <Editor>, <Select>, <Tabs indicatorClass>, transition-*, animate-*.
  * - Never unmounts views via <If> on interactive toggles: uses <Visible> and `hidden`.
- * - Colorized JSON Pretty viewer uses `tokenizeJson` nested `<Text>` spans inside
- *   `<Scroll><View selectable>` (never `<Text selectable>`).
+ * - Pretty and Raw bodies are Rust-side `BodyDocument`s (formatted off the
+ *   engine thread) shown by the virtualized `BodyDocumentViewer`; only the
+ *   pane on screen is given rows.
  * - Uses `<List>` (recycled cells) for Headers and Cookies tables.
  */
 
-import { Clipboard, computed, keymap, List, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, computed, keymap, List, signal, Text, View } from "nsh";
 import type { InputRef, ListRef } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import {
-  buildStructuredDocument,
-  collectAncestorFoldIds,
-  computeVisibleLines,
-  formatBodyPretty,
+  detectBodyLanguage,
   formatByteSize,
   formatDuration,
   formatScriptSourceLabel,
   interpolateString,
-  searchStructuredDocument,
   upsertCookieRows,
 } from "../engine";
-import type { BodySearchResult, StructuredDocument } from "../engine";
 import { useWorkspace } from "../types/contracts";
 import type { RequestErrorKind } from "../types/models";
 import { createKeyValueRow } from "../types/models";
-import {
-  StructuredBodyList,
-  StructuredBodySearchBar,
-} from "./StructuredBodyViewer";
+import { BodyDocumentViewer } from "./BodyDocumentViewer";
+import { useBodyDocument } from "./bodyDocuments";
+import type { BodyDocumentSource } from "./bodyDocuments";
+import { StructuredBodySearchBar } from "./StructuredBodyViewer";
 import { AppButton, EmptyState, StatusBadge, Visible } from "./ui";
+
+/** Above this size the Pretty view is not built: Raw only, plus save to file. */
+export const MAX_PRETTY_BODY_BYTES = 10 * 1024 * 1024;
+
+const EMPTY_LINE_SET: ReadonlySet<number> = new Set();
 
 interface TabBodyViewState {
   responseStamp: number;
-  foldedIds: string[];
+  /** Fold start line indices of the Pretty document. */
+  foldedLines: number[];
   searchOpen: boolean;
   searchQuery: string;
   caseSensitive: boolean;
   activeMatchIndex: number;
 }
 
-const EMPTY_DOC: StructuredDocument = {
-  language: "json",
-  lines: [],
-  foldableIds: [],
-  lineIndexByFoldId: {},
-  maxLineChars: 0,
-};
-
-const EMPTY_SEARCH: BodySearchResult = {
-  query: "",
-  caseSensitive: false,
-  matches: [],
-  matchesByLine: {},
-  truncated: false,
-};
-
 function defaultTabBodyViewState(responseStamp: number): TabBodyViewState {
   return {
     responseStamp,
-    foldedIds: [],
+    foldedLines: [],
     searchOpen: false,
     searchQuery: "",
     caseSensitive: false,
@@ -85,12 +71,24 @@ function errorKindLabel(kind: RequestErrorKind | undefined): string {
   }
 }
 
+function responseFilename(contentType: string, timestamp: number): string {
+  const ct = contentType.toLowerCase();
+  const ext = ct.includes("json")
+    ? "json"
+    : ct.includes("xml")
+      ? "xml"
+      : ct.includes("html")
+        ? "html"
+        : "txt";
+  return `response-${timestamp}.${ext}`;
+}
+
 export function ResponseViewer() {
   const ws = useWorkspace();
   const tab = () => ws.activeTab();
   // `activeTab()` is a new object on every draft edit; memoizing the response
-  // keeps the pretty-print / structured-document work from re-running unless
-  // the response itself changed.
+  // keeps the body documents and derived state from re-running unless the
+  // response itself changed.
   const resp = computed(() => tab().response);
   const err = computed(() => tab().error);
 
@@ -126,33 +124,50 @@ export function ResponseViewer() {
     () => failedTestsCount() > 0 || scriptErrors().length > 0,
   );
 
-  const prettyResult = computed(() => {
+  // -------------------------------------------------------------------------
+  // Body documents (formatted and indexed in Rust, off the engine thread)
+  // -------------------------------------------------------------------------
+
+  const bodyLanguage = computed(() => {
     const r = resp();
-    if (!r) return { text: "", language: "text" as const };
-    return formatBodyPretty(r.bodyText, r.contentType);
+    return r ? detectBodyLanguage(r.bodyText, r.contentType) : "text";
   });
 
-  const isStructuredPretty = computed(() => {
-    const r = resp();
-    if (!r) return false;
-    const pretty = prettyResult();
-    return (
-      pretty.text.trim().length > 0 &&
-      (pretty.language === "json" || pretty.language === "xml")
-    );
+  const isTooLargeForPretty = computed(
+    () => (resp()?.sizeBytes ?? 0) > MAX_PRETTY_BODY_BYTES,
+  );
+
+  const isStructuredLanguage = computed(() => {
+    const lang = bodyLanguage();
+    return lang === "json" || lang === "xml";
   });
 
-  const structuredDoc = computed<StructuredDocument>(() => {
-    if (!isStructuredPretty()) return EMPTY_DOC;
-    const pretty = prettyResult();
-    if (pretty.language === "json") {
-      return buildStructuredDocument("json", pretty.text);
+  const prettyDocState = useBodyDocument((): BodyDocumentSource | null => {
+    const r = resp();
+    if (!r || !hasResponse() || !isStructuredLanguage() || isTooLargeForPretty()) {
+      return null;
     }
-    if (pretty.language === "xml") {
-      return buildStructuredDocument("xml", resp()?.bodyText ?? pretty.text);
-    }
-    return EMPTY_DOC;
+    if (r.bodyText.length === 0) return null;
+    return { owner: r, text: r.bodyText, language: bodyLanguage() as "json" | "xml" };
   });
+
+  // Raw text, and Pretty for bodies that have no structured form.
+  const plainDocState = useBodyDocument((): BodyDocumentSource | null => {
+    const r = resp();
+    if (!r || !hasResponse()) return null;
+    return { owner: r, text: r.bodyText || "(Empty response body)", language: "text" };
+  });
+
+  const prettyDoc = prettyDocState.doc;
+  const plainDoc = plainDocState.doc;
+
+  /** Pretty view shows a structured (foldable, searchable) document. */
+  const isStructuredPretty = computed(
+    () => prettyDoc() !== null && prettyDoc()!.language !== "text",
+  );
+  const isPrettyFormatting = computed(
+    () => isStructuredLanguage() && !isTooLargeForPretty() && prettyDocState.loading(),
+  );
 
   const viewStateByTab = signal<Record<string, TabBodyViewState>>({});
   let searchInputRef: InputRef | null = null;
@@ -168,7 +183,7 @@ export function ResponseViewer() {
       return {
         ...saved,
         responseStamp: stamp,
-        foldedIds: [],
+        foldedLines: [],
         activeMatchIndex: 0,
       };
     }
@@ -184,95 +199,142 @@ export function ResponseViewer() {
     viewStateByTab.update((map) => ({ ...map, [tabId]: next }));
   }
 
-  const foldedIdSet = computed<ReadonlySet<string>>(
-    () => new Set(activeViewState().foldedIds),
+  const foldedLines = computed(() => activeViewState().foldedLines);
+  const foldedLineSet = computed<ReadonlySet<number>>(
+    () => new Set(foldedLines()),
   );
 
-  const searchResult = computed<BodySearchResult>(() => {
-    const doc = structuredDoc();
+  const searchKey = computed(() => {
     const vs = activeViewState();
-    if (!isStructuredPretty() || !vs.searchQuery) return EMPTY_SEARCH;
-    return searchStructuredDocument(doc, vs.searchQuery, vs.caseSensitive);
+    return vs.searchQuery ? `${vs.caseSensitive ? "1" : "0"}${vs.searchQuery}` : "";
+  });
+
+  // Runs the search inside the Rust document; `version` tells the rows to
+  // read their matches again.
+  let searchRuns = 0;
+  const searchState = computed(() => {
+    const doc = prettyDoc();
+    const key = searchKey();
+    searchRuns += 1;
+    if (!doc || !isStructuredPretty()) {
+      return { count: 0, truncated: false, active: false, version: searchRuns };
+    }
+    if (!key) {
+      doc.clearSearch();
+      return { count: 0, truncated: false, active: false, version: searchRuns };
+    }
+    const count = doc.search(key.slice(1), key[0] === "1");
+    return {
+      count,
+      truncated: doc.searchTruncated,
+      active: true,
+      version: searchRuns,
+    };
   });
 
   const clampedActiveMatchIndex = computed<number>(() => {
-    const total = searchResult().matches.length;
+    const total = searchState().count;
     if (total === 0) return 0;
     const raw = activeViewState().activeMatchIndex;
     return Math.max(0, Math.min(raw, total - 1));
   });
 
   const activeMatchLineIndex = computed<number>(() => {
-    const matches = searchResult().matches;
-    if (matches.length === 0) return -1;
-    return matches[clampedActiveMatchIndex()]?.lineIndex ?? -1;
+    const st = searchState();
+    const doc = prettyDoc();
+    if (!doc || st.count === 0) return -1;
+    return doc.matchLine(clampedActiveMatchIndex());
   });
 
-  const visibleStructuredRows = computed(() => {
-    if (!isStructuredPretty()) return [];
-    return computeVisibleLines(structuredDoc(), foldedIdSet(), searchResult());
+  const prettyVisibleLines = computed<number[]>(() => {
+    const doc = prettyDoc();
+    if (!doc || !isStructuredPretty()) return [];
+    return doc.visibleLines(foldedLines());
   });
 
-  const hasFoldableNodes = computed(
-    () => isStructuredPretty() && structuredDoc().foldableIds.length > 0,
-  );
+  const plainVisibleLines = computed<number[]>(() => {
+    const doc = plainDoc();
+    if (!doc) return [];
+    return doc.visibleLines([]);
+  });
+
+  const foldableLines = computed<number[]>(() => {
+    const doc = prettyDoc();
+    return doc && isStructuredPretty() ? doc.foldableLines() : [];
+  });
+
+  const hasFoldableNodes = computed(() => foldableLines().length > 0);
 
   const canShowStructuredTools = computed(
     () => isStructuredPretty() && tab().activeResponseTab === "pretty",
   );
 
+  /** Which document the Pretty pane lists. */
+  const prettyPaneMode = computed<"structured" | "plain" | "formatting" | "tooLarge">(() => {
+    if (isStructuredLanguage() && isTooLargeForPretty()) return "tooLarge";
+    if (isStructuredPretty()) return "structured";
+    if (isPrettyFormatting()) return "formatting";
+    return "plain";
+  });
+
+  function listFor(wrapped: boolean): ListRef | null {
+    return wrapped ? wrappedListRef : nowrapListRef;
+  }
+
   function scrollToStructuredLine(lineIndex: number): void {
     if (lineIndex < 0) return;
     setTimeout(() => {
-      const rows = visibleStructuredRows();
-      const rowIdx = rows.findIndex((r) => r.lineIndex === lineIndex);
+      const rowIdx = prettyVisibleLines().indexOf(lineIndex);
       if (rowIdx < 0) return;
-      const list = ws.responseWordWrap() ? wrappedListRef : nowrapListRef;
-      list?.scrollToIndex({ index: rowIdx, animated: false, viewPosition: 0.5 });
+      listFor(ws.responseWordWrap())?.scrollToIndex({
+        index: rowIdx,
+        animated: false,
+        viewPosition: 0.5,
+      });
     }, 0);
   }
 
-  function revealMatchAndScroll(matchIdx: number, result: BodySearchResult): void {
-    const total = result.matches.length;
-    if (total === 0) return;
-    const wrappedIdx = ((matchIdx % total) + total) % total;
-    const targetMatch = result.matches[wrappedIdx];
-    const doc = structuredDoc();
-    const ancestors = collectAncestorFoldIds(doc, targetMatch.lineIndex);
-    const ancestorSet = new Set(ancestors);
+  function unfoldAncestors(prev: number[], lineIndex: number): number[] {
+    const doc = prettyDoc();
+    if (!doc || prev.length === 0) return prev;
+    const ancestors = new Set(doc.ancestors(lineIndex));
+    return ancestors.size > 0 ? prev.filter((l) => !ancestors.has(l)) : prev;
+  }
 
+  function revealMatch(matchIdx: number): void {
+    const total = searchState().count;
+    const doc = prettyDoc();
+    if (total === 0 || !doc) return;
+    const wrappedIdx = ((matchIdx % total) + total) % total;
+    const line = doc.matchLine(wrappedIdx);
     updateActiveViewState((prev) => ({
       ...prev,
       activeMatchIndex: wrappedIdx,
-      foldedIds:
-        ancestors.length > 0
-          ? prev.foldedIds.filter((id) => !ancestorSet.has(id))
-          : prev.foldedIds,
+      foldedLines: unfoldAncestors(prev.foldedLines, line),
     }));
-
-    scrollToStructuredLine(targetMatch.lineIndex);
+    scrollToStructuredLine(line);
   }
 
-  function handleToggleFold(foldId: string): void {
+  function handleToggleFold(line: number): void {
     updateActiveViewState((prev) => {
-      const exists = prev.foldedIds.includes(foldId);
+      const exists = prev.foldedLines.includes(line);
       return {
         ...prev,
-        foldedIds: exists
-          ? prev.foldedIds.filter((id) => id !== foldId)
-          : [...prev.foldedIds, foldId],
+        foldedLines: exists
+          ? prev.foldedLines.filter((l) => l !== line)
+          : [...prev.foldedLines, line],
       };
     });
   }
 
   function handleFoldAll(): void {
-    const allIds = structuredDoc().foldableIds;
-    if (allIds.length === 0) return;
-    updateActiveViewState((prev) => ({ ...prev, foldedIds: [...allIds] }));
+    const all = foldableLines();
+    if (all.length === 0) return;
+    updateActiveViewState((prev) => ({ ...prev, foldedLines: [...all] }));
   }
 
   function handleUnfoldAll(): void {
-    updateActiveViewState((prev) => ({ ...prev, foldedIds: [] }));
+    updateActiveViewState((prev) => ({ ...prev, foldedLines: [] }));
   }
 
   function handleOpenSearch(): void {
@@ -290,77 +352,30 @@ export function ResponseViewer() {
     }
   }
 
-  function handleSearchQueryChange(value: string): void {
-    const doc = structuredDoc();
-    const caseSensitive = activeViewState().caseSensitive;
-    const nextResult = value
-      ? searchStructuredDocument(doc, value, caseSensitive)
-      : EMPTY_SEARCH;
-
-    if (nextResult.matches.length > 0) {
-      const firstLine = nextResult.matches[0].lineIndex;
-      const ancestors = collectAncestorFoldIds(doc, firstLine);
-      const ancestorSet = new Set(ancestors);
-      updateActiveViewState((prev) => ({
-        ...prev,
-        searchQuery: value,
-        activeMatchIndex: 0,
-        foldedIds:
-          ancestors.length > 0
-            ? prev.foldedIds.filter((id) => !ancestorSet.has(id))
-            : prev.foldedIds,
-      }));
-      scrollToStructuredLine(firstLine);
-    } else {
-      updateActiveViewState((prev) => ({
-        ...prev,
-        searchQuery: value,
-        activeMatchIndex: 0,
-      }));
+  /** After the query or case changes: select the first match and reveal it. */
+  function applySearchChange(patch: Partial<TabBodyViewState>): void {
+    updateActiveViewState((prev) => ({ ...prev, ...patch, activeMatchIndex: 0 }));
+    if (searchState().count > 0) {
+      revealMatch(0);
     }
+  }
+
+  function handleSearchQueryChange(value: string): void {
+    applySearchChange({ searchQuery: value });
   }
 
   function handleToggleCaseSensitive(): void {
-    const doc = structuredDoc();
-    const nextCase = !activeViewState().caseSensitive;
-    const query = activeViewState().searchQuery;
-    const nextResult = query
-      ? searchStructuredDocument(doc, query, nextCase)
-      : EMPTY_SEARCH;
-
-    if (nextResult.matches.length > 0) {
-      const firstLine = nextResult.matches[0].lineIndex;
-      const ancestors = collectAncestorFoldIds(doc, firstLine);
-      const ancestorSet = new Set(ancestors);
-      updateActiveViewState((prev) => ({
-        ...prev,
-        caseSensitive: nextCase,
-        activeMatchIndex: 0,
-        foldedIds:
-          ancestors.length > 0
-            ? prev.foldedIds.filter((id) => !ancestorSet.has(id))
-            : prev.foldedIds,
-      }));
-      scrollToStructuredLine(firstLine);
-    } else {
-      updateActiveViewState((prev) => ({
-        ...prev,
-        caseSensitive: nextCase,
-        activeMatchIndex: 0,
-      }));
-    }
+    applySearchChange({ caseSensitive: !activeViewState().caseSensitive });
   }
 
   function handleNextMatch(): void {
-    const res = searchResult();
-    if (res.matches.length === 0) return;
-    revealMatchAndScroll(clampedActiveMatchIndex() + 1, res);
+    if (searchState().count === 0) return;
+    revealMatch(clampedActiveMatchIndex() + 1);
   }
 
   function handlePrevMatch(): void {
-    const res = searchResult();
-    if (res.matches.length === 0) return;
-    revealMatchAndScroll(clampedActiveMatchIndex() - 1, res);
+    if (searchState().count === 0) return;
+    revealMatch(clampedActiveMatchIndex() - 1);
   }
 
   function handleCloseSearch(): void {
@@ -370,6 +385,27 @@ export function ResponseViewer() {
       searchQuery: "",
       activeMatchIndex: 0,
     }));
+  }
+
+  async function handleSaveBodyToFile() {
+    const r = resp();
+    if (!r) return;
+    try {
+      const path = await ws.saveToDataFile(
+        responseFilename(r.contentType, r.timestamp),
+        r.bodyText,
+      );
+      if (path) {
+        ws.showToast(`Saved response body to ${path}`, "success");
+      } else {
+        ws.showToast("Saving files is not available here", "error");
+      }
+    } catch (e) {
+      ws.showToast(
+        `Failed to save response body: ${e instanceof Error ? e.message : String(e)}`,
+        "error",
+      );
+    }
   }
 
   // Response body search keyboard shortcuts
@@ -402,25 +438,19 @@ export function ResponseViewer() {
     { when: "always" },
   );
 
-  const plainPrettyText = computed(() => {
-    const pretty = prettyResult();
-    return pretty.text || "(Empty response body)";
-  });
-
-  // Hidden panes stay mounted; only the visible one carries the (possibly
-  // huge) body text, so tab switches don't push it into every hidden view.
-  const rawBodyText = computed(
-    () => resp()?.bodyText || "(Empty response body)",
-  );
-  const bodyPaneText = (
+  /** Lines a body pane lists: empty unless that pane is the one on screen. */
+  const paneLines = (
     pane: "pretty" | "raw",
     wrapped: boolean,
-    text: () => string,
-  ): string => {
-    if (!hasResponse() || tab().activeResponseTab !== pane) return "";
-    if (ws.responseWordWrap() !== wrapped) return "";
-    if (pane === "pretty" && isStructuredPretty()) return "";
-    return text();
+    structured: boolean,
+  ): number[] => {
+    if (!hasResponse() || tab().activeResponseTab !== pane) return [];
+    if (ws.responseWordWrap() !== wrapped) return [];
+    if (pane === "raw") return plainVisibleLines();
+    if (structured) {
+      return prettyPaneMode() === "structured" ? prettyVisibleLines() : [];
+    }
+    return prettyPaneMode() === "plain" ? plainVisibleLines() : [];
   };
 
   const headersList = computed(() => resp()?.headers ?? []);
@@ -440,8 +470,11 @@ export function ResponseViewer() {
   async function handleCopyBody() {
     const r = resp();
     if (!r) return;
+    const pretty = prettyDoc();
     const text =
-      tab().activeResponseTab === "pretty" ? prettyResult().text : r.bodyText;
+      tab().activeResponseTab === "pretty" && pretty && isStructuredPretty()
+        ? pretty.text()
+        : r.bodyText;
     try {
       await Clipboard.writeText(text);
       ws.showToast("Response body copied to clipboard", "success");
@@ -710,7 +743,7 @@ export function ResponseViewer() {
               testID="res-lang-badge"
               class="font-mono text-[10px] font-semibold text-muted-foreground uppercase"
             >
-              {prettyResult().language}
+              {bodyLanguage()}
             </Text>
           </View>
           <Text
@@ -759,7 +792,7 @@ export function ResponseViewer() {
                 label="Unfold All"
                 variant="ghost"
                 size="xs"
-                disabled={activeViewState().foldedIds.length === 0}
+                disabled={activeViewState().foldedLines.length === 0}
                 onPress={handleUnfoldAll}
               />
             </View>
@@ -767,7 +800,7 @@ export function ResponseViewer() {
               testID="res-search-toggle-btn"
               label={
                 activeViewState().searchOpen && activeViewState().searchQuery
-                  ? `Search (${searchResult().matches.length})`
+                  ? `Search (${searchState().count})`
                   : "Search"
               }
               variant="ghost"
@@ -950,9 +983,9 @@ export function ResponseViewer() {
             open={isStructuredPretty() && activeViewState().searchOpen}
             query={activeViewState().searchQuery}
             caseSensitive={activeViewState().caseSensitive}
-            matchCount={searchResult().matches.length}
+            matchCount={searchState().count}
             activeMatchIndex={clampedActiveMatchIndex()}
-            truncated={searchResult().truncated}
+            truncated={searchState().truncated}
             onQueryChange={handleSearchQueryChange}
             onToggleCaseSensitive={handleToggleCaseSensitive}
             onPrevMatch={handlePrevMatch}
@@ -964,19 +997,64 @@ export function ResponseViewer() {
           />
 
           <Visible
-            when={ws.responseWordWrap()}
+            when={prettyPaneMode() === "tooLarge"}
+            testID="res-pretty-too-large"
+            class="flex-1 items-center justify-center p-4"
+          >
+            <View class="flex-col max-w-[520px] items-center gap-2 rounded-(--radius) border border-border bg-muted/30 p-4">
+              <Text class="text-xs font-semibold text-foreground text-center">
+                {`This response is ${formatByteSize(resp()?.sizeBytes ?? 0)}, too large to format.`}
+              </Text>
+              <Text class="text-[11px] text-muted-foreground text-center">
+                {`Pretty view is limited to ${formatByteSize(MAX_PRETTY_BODY_BYTES)}. Use Raw, or save the body to a file and open it in an editor.`}
+              </Text>
+              <View class="flex-row items-center gap-2 pt-1">
+                <AppButton
+                  testID="res-too-large-raw-btn"
+                  label="View Raw"
+                  variant="secondary"
+                  size="xs"
+                  onPress={() => ws.setActiveResponseSubTab("raw")}
+                />
+                <AppButton
+                  testID="res-too-large-save-btn"
+                  label="Save to File"
+                  variant="primary"
+                  size="xs"
+                  onPress={() => void handleSaveBodyToFile()}
+                />
+              </View>
+            </View>
+          </Visible>
+
+          <Visible
+            when={prettyPaneMode() === "formatting"}
+            testID="res-pretty-formatting"
+            class="flex-1 items-center justify-center p-4"
+          >
+            <Text class="text-xs text-muted-foreground">
+              {`Formatting ${formatByteSize(resp()?.sizeBytes ?? 0)}…`}
+            </Text>
+          </Visible>
+
+          <Visible
+            when={ws.responseWordWrap() && prettyPaneMode() !== "tooLarge" && prettyPaneMode() !== "formatting"}
             testID="res-pretty-wrapped"
             class="flex-col flex-1"
           >
-            <Visible when={isStructuredPretty()} class="flex-col flex-1">
-              <StructuredBodyList
-                doc={structuredDoc()}
-                visibleRows={
-                  ws.responseWordWrap() ? visibleStructuredRows() : []
-                }
-                searchResult={searchResult()}
+            <Visible
+              when={prettyPaneMode() === "structured"}
+              class="flex-col flex-1"
+            >
+              <BodyDocumentViewer
+                doc={prettyDoc()}
+                highlight={bodyLanguage() === "xml" ? "xml" : "json"}
+                visibleLines={paneLines("pretty", true, true)}
+                foldedLines={foldedLineSet()}
+                searchVersion={searchState().version}
+                searchActive={searchState().active}
                 activeMatchIndex={clampedActiveMatchIndex()}
-                activeMatchLineIndex={activeMatchLineIndex()}
+                activeMatchLine={activeMatchLineIndex()}
                 wordWrap={true}
                 testID="res-structured-list-wrapped"
                 onToggleFold={handleToggleFold}
@@ -986,37 +1064,43 @@ export function ResponseViewer() {
               />
             </Visible>
 
-            <Visible when={!isStructuredPretty()} class="flex-col flex-1">
-              <Scroll
-                bounces={false}
-                class="flex-1 rounded-(--radius) border border-border bg-card"
-              >
-                <View selectable class="p-3 w-full">
-                  <Text
-                    testID="res-pretty-text"
-                    class="font-mono text-xs leading-5 text-foreground"
-                  >
-                    {bodyPaneText("pretty", true, plainPrettyText)}
-                  </Text>
-                </View>
-              </Scroll>
+            <Visible
+              when={prettyPaneMode() === "plain"}
+              class="flex-col flex-1"
+            >
+              <BodyDocumentViewer
+                doc={plainDoc()}
+                highlight="text"
+                visibleLines={paneLines("pretty", true, false)}
+                foldedLines={EMPTY_LINE_SET}
+                searchVersion={0}
+                searchActive={false}
+                activeMatchIndex={0}
+                activeMatchLine={-1}
+                wordWrap={true}
+                testID="res-pretty-text"
+              />
             </Visible>
           </Visible>
 
           <Visible
-            when={!ws.responseWordWrap()}
+            when={!ws.responseWordWrap() && prettyPaneMode() !== "tooLarge" && prettyPaneMode() !== "formatting"}
             testID="res-pretty-nowrap"
             class="flex-col flex-1"
           >
-            <Visible when={isStructuredPretty()} class="flex-col flex-1">
-              <StructuredBodyList
-                doc={structuredDoc()}
-                visibleRows={
-                  !ws.responseWordWrap() ? visibleStructuredRows() : []
-                }
-                searchResult={searchResult()}
+            <Visible
+              when={prettyPaneMode() === "structured"}
+              class="flex-col flex-1"
+            >
+              <BodyDocumentViewer
+                doc={prettyDoc()}
+                highlight={bodyLanguage() === "xml" ? "xml" : "json"}
+                visibleLines={paneLines("pretty", false, true)}
+                foldedLines={foldedLineSet()}
+                searchVersion={searchState().version}
+                searchActive={searchState().active}
                 activeMatchIndex={clampedActiveMatchIndex()}
-                activeMatchLineIndex={activeMatchLineIndex()}
+                activeMatchLine={activeMatchLineIndex()}
                 wordWrap={false}
                 testID="res-structured-list-nowrap"
                 onToggleFold={handleToggleFold}
@@ -1026,22 +1110,22 @@ export function ResponseViewer() {
               />
             </Visible>
 
-            <Visible when={!isStructuredPretty()} class="flex-col flex-1">
-              <Scroll
-                bounces={false}
-                class="flex-1 rounded-(--radius) border border-border bg-card"
-              >
-                <Scroll horizontal bounces={false} class="flex-1">
-                  <View selectable class="p-3">
-                    <Text
-                      testID="res-pretty-text-nowrap"
-                      class="font-mono text-xs leading-5 text-foreground"
-                    >
-                      {bodyPaneText("pretty", false, plainPrettyText)}
-                    </Text>
-                  </View>
-                </Scroll>
-              </Scroll>
+            <Visible
+              when={prettyPaneMode() === "plain"}
+              class="flex-col flex-1"
+            >
+              <BodyDocumentViewer
+                doc={plainDoc()}
+                highlight="text"
+                visibleLines={paneLines("pretty", false, false)}
+                foldedLines={EMPTY_LINE_SET}
+                searchVersion={0}
+                searchActive={false}
+                activeMatchIndex={0}
+                activeMatchLine={-1}
+                wordWrap={false}
+                testID="res-pretty-text-nowrap"
+              />
             </Visible>
           </Visible>
         </Visible>
@@ -1057,16 +1141,18 @@ export function ResponseViewer() {
             testID="res-raw-wrapped"
             class="flex-col flex-1"
           >
-            <Scroll bounces={false} class="flex-1 rounded-(--radius) border border-border bg-card">
-              <View selectable class="p-3 w-full">
-                <Text
-                  testID="res-raw-text"
-                  class="font-mono text-xs leading-5 text-foreground"
-                >
-                  {bodyPaneText("raw", true, rawBodyText)}
-                </Text>
-              </View>
-            </Scroll>
+            <BodyDocumentViewer
+              doc={plainDoc()}
+              highlight="text"
+              visibleLines={paneLines("raw", true, false)}
+              foldedLines={EMPTY_LINE_SET}
+              searchVersion={0}
+              searchActive={false}
+              activeMatchIndex={0}
+              activeMatchLine={-1}
+              wordWrap={true}
+              testID="res-raw-text"
+            />
           </Visible>
 
           <Visible
@@ -1074,18 +1160,18 @@ export function ResponseViewer() {
             testID="res-raw-nowrap"
             class="flex-col flex-1"
           >
-            <Scroll bounces={false} class="flex-1 rounded-(--radius) border border-border bg-card">
-              <Scroll horizontal bounces={false} class="flex-1">
-                <View selectable class="p-3">
-                  <Text
-                    testID="res-raw-text-nowrap"
-                    class="font-mono text-xs leading-5 text-foreground"
-                  >
-                    {bodyPaneText("raw", false, rawBodyText)}
-                  </Text>
-                </View>
-              </Scroll>
-            </Scroll>
+            <BodyDocumentViewer
+              doc={plainDoc()}
+              highlight="text"
+              visibleLines={paneLines("raw", false, false)}
+              foldedLines={EMPTY_LINE_SET}
+              searchVersion={0}
+              searchActive={false}
+              activeMatchIndex={0}
+              activeMatchLine={-1}
+              wordWrap={false}
+              testID="res-raw-text-nowrap"
+            />
           </Visible>
         </Visible>
 

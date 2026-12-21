@@ -1024,6 +1024,15 @@ interface RunSingleScriptParams {
   onConsoleClear?: () => void;
 }
 
+// The console keeps up to 500 entries and renders bodies as plain text, so it
+// only holds a preview of each response body.
+const MAX_CONSOLE_BODY_CHARS = 65536;
+
+function truncateConsoleBody(text: string): string {
+  if (text.length <= MAX_CONSOLE_BODY_CHARS) return text;
+  return `${text.slice(0, MAX_CONSOLE_BODY_CHARS)}\n… [truncated ${text.length - MAX_CONSOLE_BODY_CHARS} chars]`;
+}
+
 function emitNetworkEntry(
   onConsoleEntry: ((entry: ConsoleEntry) => void) | undefined,
   origin: "request" | "sendRequest",
@@ -1049,7 +1058,7 @@ function emitNetworkEntry(
         requestHeaders: result.sentRequest.headers,
         requestBody: result.sentRequest.bodyPreview,
         responseHeaders: result.response.headers,
-        responseBody: result.response.bodyText,
+        responseBody: truncateConsoleBody(result.response.bodyText),
         ...(source ? { source } : {}),
       }
     : {

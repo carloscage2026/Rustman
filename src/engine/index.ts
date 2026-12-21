@@ -110,3 +110,5 @@ export type {
   ScriptChainEntry,
   VariableMutationsBundle,
 } from "./scriptRunner";
+export { detectBodyLanguage } from "./bodyLanguage";
+export type { BodyLanguage } from "./bodyLanguage";

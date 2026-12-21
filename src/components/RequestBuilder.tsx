@@ -10,8 +10,10 @@
 
 import { computed, effect, List, Picker, Scroll, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input, Switch, Tab, Tabs } from "nsh/base";
+import { BodyFormat } from "rustman/native";
 import {
   findUnresolvedVariables,
+  formatByteSize,
   formatJsonPretty,
   interpolateString,
   minifyJson,
@@ -39,6 +41,9 @@ import {
   hasAnyScript,
   HTTP_METHODS,
 } from "../types/models";
+import { BodyDocumentViewer } from "./BodyDocumentViewer";
+import { useBodyDocument } from "./bodyDocuments";
+import type { BodyDocumentSource } from "./bodyDocuments";
 import { ScriptEditorPanel } from "./ScriptEditorPanel";
 import {
   AppButton,
@@ -80,6 +85,11 @@ const BODY_MODES: ReadonlyArray<{ value: BodyMode; label: string }> = [
   { value: "urlencoded", label: "x-www-form-urlencoded" },
   { value: "formdata", label: "form-data" },
 ];
+
+/** Raw bodies longer than this are previewed read-only instead of edited. */
+export const LARGE_RAW_BODY_EDIT_CHARS = 200_000;
+
+const EMPTY_LINE_SET: ReadonlySet<number> = new Set();
 
 const TIMEOUT_PRESETS: ReadonlyArray<{ label: string; ms: number }> = [
   { label: "5s", ms: 5000 },
@@ -288,11 +298,37 @@ export function RequestBuilder() {
   const isRawBodyEditorVisible = computed(
     () => tab().activeRequestTab === "body" && draft().body.mode === "raw",
   );
-  const rawBodyEditorValue = computed(() =>
-    isRawBodyEditorVisible() ? draft().body.raw : "",
-  );
   const isScriptEditorVisible = computed(
     () => tab().activeRequestTab === "scripts",
+  );
+
+  // Large raw bodies are shown read-only in the virtualized viewer: a native
+  // multiline input holding them stalls the main thread on every update.
+  const editLargeBodyTabIds = signal<ReadonlySet<string>>(new Set());
+  const isLargeRawBody = computed(
+    () => draft().body.raw.length > LARGE_RAW_BODY_EDIT_CHARS,
+  );
+  const showLargeBodyPreview = computed(
+    () => isLargeRawBody() && !editLargeBodyTabIds().has(tab().id),
+  );
+  const largeBodyDocState = useBodyDocument((): BodyDocumentSource | null => {
+    if (!isRawBodyEditorVisible() || !showLargeBodyPreview()) return null;
+    const body = draft().body;
+    return { owner: body, text: body.raw, language: "text" };
+  });
+  const largeBodyLines = computed(() => {
+    const doc = largeBodyDocState.doc();
+    return doc && isRawBodyEditorVisible() && showLargeBodyPreview()
+      ? doc.visibleLines([])
+      : [];
+  });
+  const largeBodyHighlight = computed(() => {
+    const lang = draft().body.rawLanguage;
+    return lang === "json" ? "json" : lang === "xml" || lang === "html" ? "xml" : "text";
+  });
+  const bodyFormatBusy = signal(false);
+  const rawBodyEditorValue = computed(() =>
+    isRawBodyEditorVisible() && !showLargeBodyPreview() ? draft().body.raw : "",
   );
 
   const showGetHeadBodyWarning = computed(
@@ -346,40 +382,83 @@ export function RequestBuilder() {
     ws.showToast("Cleared request cookies", "info");
   }
 
-  function handleBeautifyJson() {
+  async function formatRawJson(mode: "beautify" | "minify") {
     const raw = draft().body.raw;
     if (!raw.trim()) {
       bodyJsonError.set("");
       ws.showToast("Request body is empty", "info");
       return;
     }
-    const res = formatJsonPretty(raw, 2);
-    if (res.ok) {
-      bodyJsonError.set("");
-      updateBody({ raw: res.formatted });
-      ws.showToast("JSON formatted", "success");
+    const tabId = tab().id;
+    let result: { ok: true; text: string } | { ok: false; error: string };
+    if (raw.length <= LARGE_RAW_BODY_EDIT_CHARS) {
+      const res = mode === "beautify" ? formatJsonPretty(raw, 2) : minifyJson(raw);
+      result = res.ok
+        ? { ok: true, text: "formatted" in res ? res.formatted : res.minified }
+        : { ok: false, error: res.error };
     } else {
-      bodyJsonError.set(`JSON Error: ${res.error}`);
+      // Large bodies are formatted natively, off the engine thread.
+      bodyFormatBusy.set(true);
+      try {
+        const text =
+          mode === "beautify"
+            ? await BodyFormat.prettyJson(raw)
+            : await BodyFormat.minifyJson(raw);
+        result = { ok: true, text };
+      } catch (e) {
+        result = { ok: false, error: e instanceof Error ? e.message : String(e) };
+      } finally {
+        bodyFormatBusy.set(false);
+      }
+      if (tab().id !== tabId || draft().body.raw !== raw) return;
+    }
+    if (result.ok) {
+      bodyJsonError.set("");
+      updateBody({ raw: result.text });
+      ws.showToast(mode === "beautify" ? "JSON formatted" : "JSON minified", "success");
+    } else {
+      bodyJsonError.set(`JSON Error: ${result.error}`);
       ws.showToast("Invalid JSON body", "error");
     }
   }
 
+  function handleBeautifyJson() {
+    void formatRawJson("beautify");
+  }
+
   function handleMinifyJson() {
-    const raw = draft().body.raw;
-    if (!raw.trim()) {
+    void formatRawJson("minify");
+  }
+
+  async function handleLoadBodyFromFile() {
+    const tabId = tab().id;
+    try {
+      const picked = await Picker.pickFiles({ multiple: false });
+      const first = picked[0];
+      if (!first) return;
+      if (first.status === "tooLarge" || !first.file) {
+        ws.showToast(`File "${first.name}" is too large to load`, "error");
+        return;
+      }
+      const text = await first.file.text();
+      if (tab().id !== tabId) return;
       bodyJsonError.set("");
-      ws.showToast("Request body is empty", "info");
-      return;
+      updateBody({ mode: "raw", raw: text });
+      ws.showToast(
+        `Loaded ${first.name} (${formatByteSize(text.length)})`,
+        "success",
+      );
+    } catch (err) {
+      ws.showToast(
+        err instanceof Error ? err.message : "Failed to load file",
+        "error",
+      );
     }
-    const res = minifyJson(raw);
-    if (res.ok) {
-      bodyJsonError.set("");
-      updateBody({ raw: res.minified });
-      ws.showToast("JSON minified", "success");
-    } else {
-      bodyJsonError.set(`JSON Error: ${res.error}`);
-      ws.showToast("Invalid JSON body", "error");
-    }
+  }
+
+  function handleEditLargeBody() {
+    const id = tab().id;
+    editLargeBodyTabIds.update((prev) => new Set([...prev, id]));
   }
 
   function handleExportCurl() {
@@ -1192,7 +1271,7 @@ export function RequestBuilder() {
               >
                 <AppButton
                   testID="body-beautify-btn"
-                  label="Beautify"
+                  label={bodyFormatBusy() ? "Formatting…" : "Beautify"}
                   variant="secondary"
                   size="xs"
                   onPress={handleBeautifyJson}
@@ -1205,6 +1284,13 @@ export function RequestBuilder() {
                   onPress={handleMinifyJson}
                 />
               </View>
+              <AppButton
+                testID="body-load-file-btn"
+                label="Load File…"
+                variant="ghost"
+                size="xs"
+                onPress={() => void handleLoadBodyFromFile()}
+              />
             </View>
           </View>
 
@@ -1257,6 +1343,42 @@ export function RequestBuilder() {
               testID="body-pane-raw"
               class="flex-col flex-1"
             >
+              <View
+                testID="body-large-preview"
+                class={showLargeBodyPreview() ? "flex-col flex-1 gap-1.5" : "hidden"}
+              >
+                <View class="flex-row items-center justify-between gap-2 rounded border border-sky-500/30 bg-sky-500/10 px-2.5 py-1">
+                  <Text class="flex-1 text-[11px] text-foreground">
+                    {`Large body (${formatByteSize(draft().body.raw.length)}): shown read-only so the app stays responsive.`}
+                  </Text>
+                  <AppButton
+                    testID="body-large-edit-btn"
+                    label="Edit Anyway"
+                    variant="ghost"
+                    size="xs"
+                    onPress={handleEditLargeBody}
+                  />
+                  <AppButton
+                    testID="body-large-clear-btn"
+                    label="Clear"
+                    variant="ghost"
+                    size="xs"
+                    onPress={() => updateBody({ raw: "" })}
+                  />
+                </View>
+                <BodyDocumentViewer
+                  doc={largeBodyDocState.doc()}
+                  highlight={largeBodyHighlight()}
+                  visibleLines={largeBodyLines()}
+                  foldedLines={EMPTY_LINE_SET}
+                  searchVersion={0}
+                  searchActive={false}
+                  activeMatchIndex={0}
+                  activeMatchLine={-1}
+                  wordWrap={true}
+                  testID="body-large-preview-list"
+                />
+              </View>
               <Input
                 testID="body-raw-input"
                 multiline
@@ -1266,11 +1388,15 @@ export function RequestBuilder() {
                 autoCapitalize="none"
                 autoCorrect={false}
                 onChange={({ value }) => {
-                  if (!isRawBodyEditorVisible()) return;
+                  if (!isRawBodyEditorVisible() || showLargeBodyPreview()) return;
                   if (bodyJsonError()) bodyJsonError.set("");
                   updateBody({ raw: value });
                 }}
-                class="flex-1 rounded-(--radius) border border-input bg-card p-2.5 text-xs font-mono text-foreground"
+                class={
+                  showLargeBodyPreview()
+                    ? "hidden"
+                    : "flex-1 rounded-(--radius) border border-input bg-card p-2.5 text-xs font-mono text-foreground"
+                }
               />
             </Visible>
 
