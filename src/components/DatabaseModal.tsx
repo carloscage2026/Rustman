@@ -196,6 +196,29 @@ export function DatabaseModal() {
   };
   const activeBusy = () => busyAction() !== null;
 
+  // Built once with per-cell value bindings, so count changes (e.g. every tab
+  // or draft edit touching `ws.tabs()`) update the texts instead of recreating
+  // the cards.
+  const countMetrics: { id: string; label: string; value: () => number }[] = [
+    { id: "collections", label: "Collections", value: () => st()?.counts.collections ?? ws.collections().length },
+    { id: "folders", label: "Folders", value: () => st()?.counts.folders ?? 0 },
+    { id: "requests", label: "Requests", value: () => st()?.counts.requests ?? 0 },
+    { id: "environments", label: "Envs", value: () => st()?.counts.environments ?? ws.environments().length },
+    { id: "history", label: "History", value: () => st()?.counts.history ?? ws.history().length },
+    { id: "tabs", label: "Tabs", value: () => st()?.counts.sessionTabs ?? ws.tabs().length },
+  ];
+  const countCards = countMetrics.map((metric) => (
+    <View
+      testID={`database-count-${metric.id}`}
+      class="flex-1 flex-col items-center rounded border border-border bg-card px-2 py-1.5"
+    >
+      <Text class="text-xs font-mono font-bold text-foreground">
+        {String(metric.value())}
+      </Text>
+      <Text class="text-[10px] text-muted-foreground">{metric.label}</Text>
+    </View>
+  ));
+
   return (
     <ModalDialog
       testID="database-dialog"
@@ -298,26 +321,7 @@ export function DatabaseModal() {
         testID="database-counts-grid"
         class="flex-row items-center justify-between gap-1.5"
       >
-        {[
-          { id: "collections", label: "Collections", value: st()?.counts.collections ?? ws.collections().length },
-          { id: "folders", label: "Folders", value: st()?.counts.folders ?? 0 },
-          { id: "requests", label: "Requests", value: st()?.counts.requests ?? 0 },
-          { id: "environments", label: "Envs", value: st()?.counts.environments ?? ws.environments().length },
-          { id: "history", label: "History", value: st()?.counts.history ?? ws.history().length },
-          { id: "tabs", label: "Tabs", value: st()?.counts.sessionTabs ?? ws.tabs().length },
-        ].map((metric) => (
-          <View
-            testID={`database-count-${metric.id}`}
-            class="flex-1 flex-col items-center rounded border border-border bg-card px-2 py-1.5"
-          >
-            <Text class="text-xs font-mono font-bold text-foreground">
-              {String(metric.value)}
-            </Text>
-            <Text class="text-[10px] text-muted-foreground">
-              {metric.label}
-            </Text>
-          </View>
-        ))}
+        {countCards}
       </View>
 
       {/* History Retention Limit */}

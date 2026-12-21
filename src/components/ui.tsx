@@ -468,6 +468,7 @@ export function KeyValueTable(props: {
 
       <List
         bounces={false}
+        estimatedItemSize={32}
         each={props.rows}
         keyExtractor={(r) => r.id}
         class={props.rows.length > 0 ? "flex-1" : "hidden"}

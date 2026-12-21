@@ -282,6 +282,19 @@ export function RequestBuilder() {
     }
   });
 
+  // Hidden panels stay mounted, so large texts are only pushed into the native
+  // multiline editors while their panel is visible (avoids main-thread stalls
+  // when opening or switching to tabs with big bodies or scripts).
+  const isRawBodyEditorVisible = computed(
+    () => tab().activeRequestTab === "body" && draft().body.mode === "raw",
+  );
+  const rawBodyEditorValue = computed(() =>
+    isRawBodyEditorVisible() ? draft().body.raw : "",
+  );
+  const isScriptEditorVisible = computed(
+    () => tab().activeRequestTab === "scripts",
+  );
+
   const showGetHeadBodyWarning = computed(
     () =>
       (draft().method === "GET" || draft().method === "HEAD") &&
@@ -1248,11 +1261,12 @@ export function RequestBuilder() {
                 testID="body-raw-input"
                 multiline
                 submitBehavior="newline"
-                value={draft().body.raw}
+                value={rawBodyEditorValue()}
                 placeholder={rawBodyPlaceholder()}
                 autoCapitalize="none"
                 autoCorrect={false}
                 onChange={({ value }) => {
+                  if (!isRawBodyEditorVisible()) return;
                   if (bodyJsonError()) bodyJsonError.set("");
                   updateBody({ raw: value });
                 }}
@@ -1473,6 +1487,7 @@ export function RequestBuilder() {
             onChange={(next) =>
               ws.updateActiveDraft((d) => ({ ...d, scripts: next }))
             }
+            active={isScriptEditorVisible()}
             testIDPrefix="script"
             headerExtra={
               inheritedScopes().length > 0 ? (

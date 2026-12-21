@@ -88,8 +88,11 @@ function errorKindLabel(kind: RequestErrorKind | undefined): string {
 export function ResponseViewer() {
   const ws = useWorkspace();
   const tab = () => ws.activeTab();
-  const resp = () => tab().response;
-  const err = () => tab().error;
+  // `activeTab()` is a new object on every draft edit; memoizing the response
+  // keeps the pretty-print / structured-document work from re-running unless
+  // the response itself changed.
+  const resp = computed(() => tab().response);
+  const err = computed(() => tab().error);
 
   const hasResponse = computed(
     () => !tab().loading && !err() && Boolean(resp()),
@@ -403,6 +406,22 @@ export function ResponseViewer() {
     const pretty = prettyResult();
     return pretty.text || "(Empty response body)";
   });
+
+  // Hidden panes stay mounted; only the visible one carries the (possibly
+  // huge) body text, so tab switches don't push it into every hidden view.
+  const rawBodyText = computed(
+    () => resp()?.bodyText || "(Empty response body)",
+  );
+  const bodyPaneText = (
+    pane: "pretty" | "raw",
+    wrapped: boolean,
+    text: () => string,
+  ): string => {
+    if (!hasResponse() || tab().activeResponseTab !== pane) return "";
+    if (ws.responseWordWrap() !== wrapped) return "";
+    if (pane === "pretty" && isStructuredPretty()) return "";
+    return text();
+  };
 
   const headersList = computed(() => resp()?.headers ?? []);
   const cookiesList = computed(() => resp()?.cookies ?? []);
@@ -977,7 +996,7 @@ export function ResponseViewer() {
                     testID="res-pretty-text"
                     class="font-mono text-xs leading-5 text-foreground"
                   >
-                    {plainPrettyText()}
+                    {bodyPaneText("pretty", true, plainPrettyText)}
                   </Text>
                 </View>
               </Scroll>
@@ -1018,7 +1037,7 @@ export function ResponseViewer() {
                       testID="res-pretty-text-nowrap"
                       class="font-mono text-xs leading-5 text-foreground"
                     >
-                      {plainPrettyText()}
+                      {bodyPaneText("pretty", false, plainPrettyText)}
                     </Text>
                   </View>
                 </Scroll>
@@ -1044,7 +1063,7 @@ export function ResponseViewer() {
                   testID="res-raw-text"
                   class="font-mono text-xs leading-5 text-foreground"
                 >
-                  {resp()?.bodyText || "(Empty response body)"}
+                  {bodyPaneText("raw", true, rawBodyText)}
                 </Text>
               </View>
             </Scroll>
@@ -1062,7 +1081,7 @@ export function ResponseViewer() {
                     testID="res-raw-text-nowrap"
                     class="font-mono text-xs leading-5 text-foreground"
                   >
-                    {resp()?.bodyText || "(Empty response body)"}
+                    {bodyPaneText("raw", false, rawBodyText)}
                   </Text>
                 </View>
               </Scroll>

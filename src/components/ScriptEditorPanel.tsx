@@ -15,6 +15,8 @@ export function ScriptEditorPanel(props: {
   scripts: ScriptConfig;
   onChange: (next: ScriptConfig) => void;
   testIDPrefix: string;
+  /** False while the panel is hidden: the editor then holds no text and ignores changes. Defaults to true. */
+  active?: boolean;
   headerExtra?: JSX.Element;
   placeholderPre?: string;
   placeholderPost?: string;
@@ -29,6 +31,9 @@ export function ScriptEditorPanel(props: {
       ? props.scripts.preRequest
       : props.scripts.postResponse,
   );
+
+  const isActive = () => props.active !== false;
+  const editorValue = computed(() => (isActive() ? activeCode() : ""));
 
   const snippets = computed(() => getSnippetsForPhase(phase()));
 
@@ -139,7 +144,7 @@ export function ScriptEditorPanel(props: {
           testID={`${props.testIDPrefix}-code-input`}
           multiline
           submitBehavior="newline"
-          value={activeCode()}
+          value={editorValue()}
           placeholder={
             phase() === "prerequest"
               ? (props.placeholderPre ??
@@ -149,7 +154,9 @@ export function ScriptEditorPanel(props: {
           }
           autoCapitalize="none"
           autoCorrect={false}
-          onChange={({ value }) => setCode(value)}
+          onChange={({ value }) => {
+            if (isActive()) setCode(value);
+          }}
           class="flex-1 rounded-(--radius) border border-input bg-card p-2.5 text-xs font-mono leading-5 text-foreground"
         />
 
