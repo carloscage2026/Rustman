@@ -41,7 +41,8 @@ test("large JSON response is formatted natively, folds, searches and copies", as
   // Search reveals a match deep inside the folded document
   await app.press("id:res-search-toggle-btn");
   await app.type("id:res-search-input", "item-39999");
-  expect(app.texts()).toContain("1 / 1");
+  // Searching 40,000 items takes a moment; the count appears when it is done.
+  await app.waitUntil(() => app.texts().includes("1 / 1"), { timeout: 30_000 });
   await app.waitUntil(() => app.texts().some((t) => t.includes('"item-39999"')));
 
   await app.press("id:res-search-close-btn");
