@@ -28,6 +28,8 @@ import {
   createFormDataRow,
   createId,
   createKeyValueRow,
+  ensureWebSocketConfig,
+  isWebSocketDraft,
 } from "../types/models";
 
 const POSTMAN_V21_SCHEMA =
@@ -671,13 +673,33 @@ function parsePostmanRequestItem(
     url ||
     "Untitled Request";
 
+  const profileBehavior = isPlainObject(
+    (entry as Record<string, unknown>).protocolProfileBehavior,
+  )
+    ? ((entry as Record<string, unknown>).protocolProfileBehavior as Record<
+        string,
+        unknown
+      >)
+    : null;
+  const isWs =
+    profileBehavior?.rustmanProtocol === "websocket" ||
+    /^wss?:\/\//i.test(url.trim());
+  const wsConfig = isWs
+    ? ensureWebSocketConfig(
+        isPlainObject(profileBehavior?.rustmanWs)
+          ? (profileBehavior!.rustmanWs as Record<string, unknown>)
+          : undefined,
+      )
+    : undefined;
+
   return {
     id: createId("req"),
     name: finalName,
     updatedAt: now,
     draft: createBlankRequestDraft({
       name: finalName,
-      method,
+      ...(isWs ? { protocol: "websocket" as const, ws: wsConfig } : {}),
+      method: isWs ? "GET" : method,
       url,
       params,
       headers,
@@ -1079,6 +1101,12 @@ function exportRequestItem(item: CollectionRequestItem): Record<string, unknown>
     request: requestObj,
     response: [],
   };
+  if (isWebSocketDraft(draft)) {
+    out.protocolProfileBehavior = {
+      rustmanProtocol: "websocket",
+      ...(draft.ws ? { rustmanWs: draft.ws } : {}),
+    };
+  }
   const events = exportPostmanEvents(draft.scripts);
   if (events) {
     out.event = events;

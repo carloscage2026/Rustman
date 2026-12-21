@@ -13,6 +13,7 @@ export {
   applyQueryParamsToUrl,
   appendQueryParamToUrl,
   normalizeRequestUrl,
+  normalizeWebSocketUrl,
   parseQueryParamsFromUrl,
 } from "./url";
 export {
@@ -61,6 +62,32 @@ export type {
   ExecuteHttpResult,
   SentRequestSnapshot,
 } from "./http";
+export {
+  FORBIDDEN_WS_HANDSHAKE_HEADERS,
+  MAX_WS_CLOSE_REASON_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
+  WebSocketSession,
+  bytesToBase64,
+  bytesToHex,
+  decodeBase64Bytes,
+  decodeBinaryUtf8Preview,
+  encodeWebSocketPayload,
+  openWebSocketSession,
+  parseHexBytes,
+  prepareWebSocketHandshake,
+  sanitizeWsCloseCode,
+  truncateWsCloseReason,
+  utf8ByteLength,
+  validateWebSocketUrl,
+} from "./websocket";
+export type {
+  EncodedWebSocketPayload,
+  OpenWebSocketSessionOptions,
+  PreparedWebSocketHandshake,
+  WebSocketConnectFn,
+  WebSocketConnectionLike,
+  WebSocketSessionCallbacks,
+} from "./websocket";
 export { AssertionError, createExpect, createResponseToAssertion } from "./expect";
 export type { ChaiAssertion, ExpectFunction } from "./expect";
 export { CryptoJS, WordArray, enc } from "./cryptoShim";

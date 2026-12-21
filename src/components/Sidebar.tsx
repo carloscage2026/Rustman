@@ -30,7 +30,12 @@ import type {
   Environment,
   HistoryEntry,
 } from "../types/models";
-import { createEnvVariable, hasAnyScript } from "../types/models";
+import {
+  createEnvVariable,
+  getRequestBadgeLabel,
+  hasAnyScript,
+  isWebSocketDraft,
+} from "../types/models";
 import { AppButton, MethodBadge, statusBadgeClasses, Visible } from "./ui";
 
 const GLOBALS_TARGET_ID = "__globals__";
@@ -63,7 +68,7 @@ function formatRelativeTime(timestamp: number): string {
 function formatShortUrl(url: string): string {
   const trimmed = url.trim();
   if (!trimmed) return "(no URL)";
-  return trimmed.replace(/^https?:\/\//i, "");
+  return trimmed.replace(/^(?:https?|wss?):\/\//i, "");
 }
 
 function countFolderRequests(folder: CollectionFolder): number {
@@ -83,10 +88,12 @@ function countCollectionRequests(col: Collection): number {
 }
 
 function requestMatchesQuery(item: CollectionRequestItem, q: string): boolean {
+  const badge = getRequestBadgeLabel(item.draft).toLowerCase();
   return (
     item.name.toLowerCase().includes(q) ||
     item.draft.url.toLowerCase().includes(q) ||
-    item.draft.method.toLowerCase().includes(q)
+    badge.includes(q) ||
+    (isWebSocketDraft(item.draft) && "websocket".includes(q))
   );
 }
 
@@ -308,6 +315,19 @@ export function Sidebar() {
     }
   }
 
+  function createAndOpenWebSocket(
+    collectionId: string,
+    folderId: string | null,
+  ) {
+    ensureExpanded(collectionId);
+    if (folderId) ensureExpanded(folderId);
+    const created = ws.addWebSocketToCollection(collectionId, folderId);
+    if (created) {
+      ws.openCollectionRequest(collectionId, folderId, created);
+      ws.showToast(`Added "${created.name}"`, "success");
+    }
+  }
+
   function handleMenuAction(action: string) {
     const target = actionMenu();
     actionMenu.set(null);
@@ -317,6 +337,8 @@ export function Sidebar() {
       const col = target.collection;
       if (action === "new-request") {
         createAndOpenRequest(col.id, null);
+      } else if (action === "new-ws") {
+        createAndOpenWebSocket(col.id, null);
       } else if (action === "new-folder") {
         ws.openPromptModal({
           title: "New Folder",
@@ -367,6 +389,8 @@ export function Sidebar() {
       const { collectionId, folder } = target;
       if (action === "new-request") {
         createAndOpenRequest(collectionId, folder.id);
+      } else if (action === "new-ws") {
+        createAndOpenWebSocket(collectionId, folder.id);
       } else if (action === "new-folder") {
         ws.openPromptModal({
           title: "New Subfolder",
@@ -948,7 +972,11 @@ export function Sidebar() {
                     class="flex-row items-center gap-1.5 flex-1 py-0.5"
                   >
                     <MethodBadge
-                      method={reqRow()?.item.draft.method ?? "GET"}
+                      method={
+                        reqRow()
+                          ? getRequestBadgeLabel(reqRow()!.item.draft)
+                          : "GET"
+                      }
                       compact
                     />
                     <Text class="text-xs text-sidebar-foreground flex-1 line-clamp-1">
@@ -1017,6 +1045,15 @@ export function Sidebar() {
                 <Text class="text-xs text-popover-foreground">New Request</Text>
               </Button>
               <Button
+                testID="col-action-new-ws"
+                onPress={() => handleMenuAction("new-ws")}
+                class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+              >
+                <Text class="text-xs text-teal-400 font-medium">
+                  New WebSocket
+                </Text>
+              </Button>
+              <Button
                 testID="col-action-new-folder"
                 onPress={() => handleMenuAction("new-folder")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
@@ -1072,6 +1109,15 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-popover-foreground">New Request</Text>
+              </Button>
+              <Button
+                testID="fld-action-new-ws"
+                onPress={() => handleMenuAction("new-ws")}
+                class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+              >
+                <Text class="text-xs text-teal-400 font-medium">
+                  New WebSocket
+                </Text>
               </Button>
               <Button
                 testID="fld-action-new-folder"

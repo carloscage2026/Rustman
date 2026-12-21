@@ -16,11 +16,14 @@ import { ScopeInspector } from "./src/components/ScopeInspector";
 import { Sidebar } from "./src/components/Sidebar";
 import { TabBar } from "./src/components/TabBar";
 import { TopBar } from "./src/components/TopBar";
+import { WebSocketBuilder } from "./src/components/WebSocketBuilder";
+import { WebSocketMessagesViewer } from "./src/components/WebSocketMessagesViewer";
 import { AppButton, ToastBanner, Visible } from "./src/components/ui";
 import { setupSingleInstanceLifecycle } from "./src/desktop/singleInstance";
 import { setupSystemTray } from "./src/desktop/tray";
 import { createWorkspaceStore } from "./src/state/workspace";
 import { WorkspaceContext } from "./src/types/contracts";
+import { isWebSocketDraft } from "./src/types/models";
 import { createUpdaterStore, UpdaterContext } from "./src/updater";
 
 function WorkspaceShell() {
@@ -48,7 +51,16 @@ function WorkspaceShell() {
   keymap.bind(
     {
       "mod+enter": () => {
-        void ws.sendActiveRequest();
+        const tab = ws.activeTab();
+        if (isWebSocketDraft(tab.draft)) {
+          if (tab.wsRuntime.status === "connected") {
+            void ws.sendActiveWebSocketMessage();
+          } else if (tab.wsRuntime.status === "disconnected") {
+            void ws.connectActiveWebSocket();
+          }
+        } else {
+          void ws.sendActiveRequest();
+        }
       },
       "mod+t": () => {
         ws.newTab();
@@ -68,6 +80,8 @@ function WorkspaceShell() {
     },
     { when: "always" },
   );
+
+  const isWsTab = () => isWebSocketDraft(ws.activeTab().draft);
 
   return (
     <UpdaterContext.Provider value={updater}>
@@ -103,10 +117,20 @@ function WorkspaceShell() {
                       class="flex-1"
                     >
                       <ResizablePanel size={340} minSize={200}>
-                        <RequestBuilder />
+                        <Visible when={!isWsTab()} class="flex-col flex-1">
+                          <RequestBuilder />
+                        </Visible>
+                        <Visible when={isWsTab()} class="flex-col flex-1">
+                          <WebSocketBuilder />
+                        </Visible>
                       </ResizablePanel>
                       <ResizablePanel minSize={180}>
-                        <ResponseViewer />
+                        <Visible when={!isWsTab()} class="flex-col flex-1">
+                          <ResponseViewer />
+                        </Visible>
+                        <Visible when={isWsTab()} class="flex-col flex-1">
+                          <WebSocketMessagesViewer />
+                        </Visible>
                       </ResizablePanel>
                     </ResizablePanelGroup>
                   </Visible>

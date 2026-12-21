@@ -31,6 +31,7 @@ import type {
   ConsoleLogLevel,
   ConsoleNetworkEntry,
   ConsoleScriptErrorEntry,
+  ConsoleWebSocketEntry,
 } from "../types/models";
 import { AppButton, MethodBadge, statusBadgeClasses, Visible } from "./ui";
 
@@ -74,7 +75,9 @@ function entryMatchesFilter(
   filter: ConsoleFilter,
   query: string,
 ): boolean {
-  if (filter === "network" && entry.kind !== "network") return false;
+  if (filter === "network" && entry.kind !== "network" && entry.kind !== "websocket") {
+    return false;
+  }
   if (filter === "log" && !(entry.kind === "log" && (entry.level === "log" || entry.level === "debug"))) {
     return false;
   }
@@ -88,7 +91,8 @@ function entryMatchesFilter(
     const isErr =
       entry.kind === "scriptError" ||
       (entry.kind === "log" && entry.level === "error") ||
-      (entry.kind === "network" && (entry.status === null || entry.status >= 400));
+      (entry.kind === "network" && (entry.status === null || entry.status >= 400)) ||
+      (entry.kind === "websocket" && entry.event === "error");
     if (!isErr) return false;
   }
 
@@ -106,6 +110,17 @@ function entryMatchesFilter(
       entry.message.toLowerCase().includes(q) ||
       (entry.stack?.toLowerCase().includes(q) ?? false) ||
       formatScriptSourceLabel(entry.source).toLowerCase().includes(q)
+    );
+  }
+  if (entry.kind === "websocket") {
+    return (
+      "ws".includes(q) ||
+      "websocket".includes(q) ||
+      entry.event.toLowerCase().includes(q) ||
+      entry.url.toLowerCase().includes(q) ||
+      entry.summary.toLowerCase().includes(q) ||
+      (entry.details?.toLowerCase().includes(q) ?? false) ||
+      (entry.errorMessage?.toLowerCase().includes(q) ?? false)
     );
   }
   return (
@@ -126,6 +141,11 @@ function formatEntryForCopy(entry: ConsoleEntry): string {
   if (entry.kind === "scriptError") {
     const src = formatScriptSourceLabel(entry.source);
     return `[${ts}] SCRIPT ERROR [${src}]: ${entry.message}${entry.stack ? `\n${entry.stack}` : ""}`;
+  }
+  if (entry.kind === "websocket") {
+    const size =
+      entry.sizeBytes !== undefined ? `, ${formatByteSize(entry.sizeBytes)}` : "";
+    return `[${ts}] WS ${entry.event.toUpperCase()} ${entry.url}: ${entry.summary}${size}`;
   }
   const st = entry.status !== null ? `${entry.status} ${entry.statusText}` : `ERR (${entry.errorMessage ?? entry.statusText})`;
   return `[${ts}] ${entry.method} ${entry.url} -> ${st} (${entry.elapsedMs}ms, ${formatByteSize(entry.sizeBytes)})`;
@@ -150,6 +170,9 @@ export function StatusBar() {
     if (e.kind === "network") {
       const st = e.status !== null ? String(e.status) : "ERR";
       return `${e.method} ${e.url} → ${st} (${formatDuration(e.elapsedMs)})`;
+    }
+    if (e.kind === "websocket") {
+      return `WS [${e.event}] ${e.url} — ${e.summary}`;
     }
     if (e.kind === "scriptError") {
       return `Script Error: ${e.message}`;
@@ -428,6 +451,10 @@ export function ConsoleDrawer() {
 
           const netEntry = () =>
             entry().kind === "network" ? (entry() as ConsoleNetworkEntry) : null;
+          const wsEntry = () =>
+            entry().kind === "websocket"
+              ? (entry() as ConsoleWebSocketEntry)
+              : null;
           const logEntry = () =>
             entry().kind === "log" ? (entry() as ConsoleLogEntry) : null;
           const errEntry = () =>
@@ -436,7 +463,9 @@ export function ConsoleDrawer() {
               : null;
 
           const rowBg = () => {
-            if (errEntry()) return "bg-destructive/10";
+            if (errEntry() || wsEntry()?.event === "error") {
+              return "bg-destructive/10";
+            }
             const log = logEntry();
             if (log?.level === "error") return "bg-destructive/10";
             if (log?.level === "warn") return "bg-amber-500/10";
@@ -509,6 +538,63 @@ export function ConsoleDrawer() {
                   </Text>
                   <Text class="text-[10px] font-mono text-muted-foreground w-[56px] text-right">
                     {formatByteSize(netEntry()?.sizeBytes ?? 0)}
+                  </Text>
+                </View>
+
+                {/* WebSocket summary */}
+                <View
+                  class={
+                    wsEntry() ? "flex-row items-center flex-1 gap-2" : "hidden"
+                  }
+                >
+                  <MethodBadge method="WS" compact />
+                  <View
+                    class={`rounded border px-1.5 py-0.5 ${
+                      wsEntry()?.event === "error"
+                        ? "bg-rose-500/15 border-rose-500/40"
+                        : wsEntry()?.event === "connected" ||
+                            wsEntry()?.event === "received"
+                          ? "bg-emerald-500/15 border-emerald-500/40"
+                          : wsEntry()?.event === "sent"
+                            ? "bg-amber-500/15 border-amber-500/40"
+                            : "bg-muted border-border"
+                    }`}
+                  >
+                    <Text
+                      class={`text-[9px] font-mono font-semibold uppercase ${
+                        wsEntry()?.event === "error"
+                          ? "text-rose-400"
+                          : wsEntry()?.event === "connected" ||
+                              wsEntry()?.event === "received"
+                            ? "text-emerald-400"
+                            : wsEntry()?.event === "sent"
+                              ? "text-amber-400"
+                              : "text-muted-foreground"
+                      }`}
+                    >
+                      {wsEntry()?.event ?? ""}
+                    </Text>
+                  </View>
+                  <Text
+                    class={`flex-1 text-[11px] font-mono line-clamp-1 ${
+                      wsEntry()?.event === "error"
+                        ? "text-rose-400"
+                        : "text-foreground"
+                    }`}
+                  >
+                    {wsEntry()?.summary ?? ""}
+                  </Text>
+                  <Text class="text-[10px] font-mono text-muted-foreground max-w-[180px] line-clamp-1">
+                    {wsEntry()?.url ?? ""}
+                  </Text>
+                  <Text
+                    class={
+                      wsEntry()?.sizeBytes !== undefined
+                        ? "text-[10px] font-mono text-muted-foreground w-[56px] text-right"
+                        : "hidden"
+                    }
+                  >
+                    {formatByteSize(wsEntry()?.sizeBytes ?? 0)}
                   </Text>
                 </View>
 
@@ -633,6 +719,52 @@ export function ConsoleDrawer() {
                     <Scroll bounces={false} class="max-h-[160px] rounded border border-border bg-card p-2">
                       <Text class="text-[11px] font-mono text-foreground">
                         {netEntry()?.responseBody ?? ""}
+                      </Text>
+                    </Scroll>
+                  </View>
+                </View>
+
+                {/* WebSocket detail */}
+                <View class={wsEntry() ? "flex-col gap-1.5" : "hidden"}>
+                  <View
+                    class={
+                      wsEntry()?.errorMessage
+                        ? "rounded border border-destructive/40 bg-destructive/10 p-2"
+                        : "hidden"
+                    }
+                  >
+                    <Text class="text-[11px] font-mono text-rose-400">
+                      {wsEntry()?.errorMessage ?? ""}
+                    </Text>
+                  </View>
+                  <View selectable class="flex-col gap-0.5">
+                    <Text class="text-[11px] font-mono text-foreground">
+                      {`URL: ${wsEntry()?.url ?? ""}`}
+                    </Text>
+                    <Text
+                      class={
+                        wsEntry()?.closeCode !== undefined &&
+                        wsEntry()?.closeCode !== null
+                          ? "text-[11px] font-mono text-muted-foreground"
+                          : "hidden"
+                      }
+                    >
+                      {`Close: ${wsEntry()?.closeCode ?? ""}${wsEntry()?.closeReason ? ` (${wsEntry()!.closeReason})` : ""}`}
+                    </Text>
+                  </View>
+                  <View
+                    selectable
+                    class={wsEntry()?.details ? "flex-col gap-0.5" : "hidden"}
+                  >
+                    <Text class="text-[10px] font-semibold uppercase text-muted-foreground">
+                      Details
+                    </Text>
+                    <Scroll
+                      bounces={false}
+                      class="max-h-[140px] rounded border border-border bg-card p-2"
+                    >
+                      <Text class="text-[11px] font-mono text-foreground">
+                        {wsEntry()?.details ?? ""}
                       </Text>
                     </Scroll>
                   </View>

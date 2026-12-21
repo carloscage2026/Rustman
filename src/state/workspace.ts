@@ -4,13 +4,20 @@ import {
   applyScopeMutations,
   buildLayeredVariableMap,
   buildVariableMap,
+  encodeWebSocketPayload,
   executeRequestWithScripts,
   generateCurlCommand,
   hasScopeMutations,
+  openWebSocketSession,
   parseCurlCommand,
   parseQueryParamsFromUrl,
+  prepareWebSocketHandshake,
 } from "../engine";
-import type { ScriptChainEntry } from "../engine";
+import type {
+  ScriptChainEntry,
+  WebSocketConnectFn,
+  WebSocketSession,
+} from "../engine";
 import {
   createDefaultWorkspaceRepository,
   createLegacyAdapterWorkspaceRepository,
@@ -59,21 +66,28 @@ import type {
   ScriptErrorEntry,
   SidebarSection,
   ToastMessage,
+  WebSocketConfig,
+  WsMessageEntry,
 } from "../types/models";
 import {
   DEFAULT_HISTORY_LIMIT,
   cloneRequestDraft,
   createBlankRequestDraft,
+  createBlankWebSocketDraft,
   createDefaultScripts,
+  createDefaultWsTabRuntime,
   createId,
   createRequestTab,
   ensureScripts,
+  ensureWebSocketConfig,
+  isWebSocketDraft,
 } from "../types/models";
 
 export const WORKSPACE_STORAGE_KEY = "workspace";
 export const WORKSPACE_SNAPSHOT_VERSION = 2;
 export const MAX_HISTORY_ENTRIES = DEFAULT_HISTORY_LIMIT;
 export const MAX_CONSOLE_ENTRIES = 500;
+export const MAX_WS_MESSAGES = 1000;
 
 export interface WorkspaceStoreOptions {
   /** Debounce delay in ms before persisting open session tabs (default: 250). */
@@ -84,6 +98,8 @@ export interface WorkspaceStoreOptions {
   skipHydration?: boolean;
   /** Initial history retention limit before hydration (default: 2000). */
   defaultHistoryLimit?: number;
+  /** Optional WebSocket connect override for deterministic testing. */
+  wsConnectImpl?: WebSocketConnectFn;
 }
 
 // ---------------------------------------------------------------------------
@@ -593,6 +609,7 @@ function clampHistoryLimit(limit: number): number {
 }
 
 const VALID_REQUEST_SUB_TABS: ReadonlySet<string> = new Set([
+  "message",
   "params",
   "auth",
   "headers",
@@ -650,16 +667,21 @@ function normalizeSessionTab(
     savedRequestId = null;
   }
 
+  const normalizedDraft = normalizeDraft(raw.draft);
+  const defaultReqTab: RequestSubTab = isWebSocketDraft(normalizedDraft)
+    ? "message"
+    : "params";
+
   return {
     id: typeof raw.id === "string" && raw.id ? raw.id : createId("tab"),
     collectionId,
     folderId,
     savedRequestId,
     dirty: Boolean(raw.dirty),
-    draft: normalizeDraft(raw.draft),
+    draft: normalizedDraft,
     activeRequestTab: VALID_REQUEST_SUB_TABS.has(raw.activeRequestTab)
       ? raw.activeRequestTab
-      : "params",
+      : defaultReqTab,
     activeResponseTab: VALID_RESPONSE_SUB_TABS.has(raw.activeResponseTab)
       ? raw.activeResponseTab
       : "pretty",
@@ -669,6 +691,7 @@ function normalizeSessionTab(
     error: null,
     testResults: [],
     scriptErrors: [],
+    wsRuntime: createDefaultWsTabRuntime(),
   };
 }
 
@@ -743,11 +766,18 @@ function normalizeCollection(raw: Collection): Collection {
 }
 
 function normalizeHistoryEntry(raw: HistoryEntry): HistoryEntry {
-  const draft = normalizeDraft(raw.draft);
+  const isWs =
+    raw.protocol === "websocket" ||
+    raw.method === "WS" ||
+    isWebSocketDraft(raw.draft);
+  const draft = isWs
+    ? createBlankWebSocketDraft(raw.draft)
+    : normalizeDraft(raw.draft);
   return {
     id: typeof raw.id === "string" && raw.id ? raw.id : createId("hist"),
     timestamp: typeof raw.timestamp === "number" ? raw.timestamp : Date.now(),
-    method: raw.method ?? draft.method,
+    ...(isWs ? { protocol: "websocket" as const } : {}),
+    method: isWs ? "WS" : (raw.method ?? draft.method),
     url: typeof raw.url === "string" ? raw.url : draft.url,
     resolvedUrl:
       typeof raw.resolvedUrl === "string" ? raw.resolvedUrl : draft.url,
@@ -885,6 +915,8 @@ export function createWorkspaceStore(
 
   const controllers = new Map<string, AbortController>();
   const requestSeqByTab = new Map<string, number>();
+  const wsSessions = new Map<string, WebSocketSession>();
+  const wsSeqByTab = new Map<string, number>();
   const pendingPersistOps = new Set<Promise<void>>();
   let toastTimer: number | undefined;
   let sessionSaveTimer: number | undefined;
@@ -934,7 +966,8 @@ export function createWorkspaceStore(
         entry.kind === "scriptError" ||
         (entry.kind === "log" && entry.level === "error") ||
         (entry.kind === "network" &&
-          (entry.status === null || entry.status >= 400));
+          (entry.status === null || entry.status >= 400)) ||
+        (entry.kind === "websocket" && entry.event === "error");
       if (isErr) {
         consoleUnreadErrors.update((n) => n + 1);
       }
@@ -1187,6 +1220,17 @@ export function createWorkspaceStore(
       return t.id;
     },
 
+    newWebSocketTab(draft?: Partial<RequestDraft>): string {
+      const t = createRequestTab(createBlankWebSocketDraft(draft));
+      batch(() => {
+        tabs.update((list) => [...list, t]);
+        activeTabId.set(t.id);
+        scopeInspector.set(null);
+      });
+      scheduleSessionSave();
+      return t.id;
+    },
+
     selectTab(tabId: string): void {
       if (tabs().some((t) => t.id === tabId)) {
         const changed = activeTabId() !== tabId;
@@ -1207,6 +1251,12 @@ export function createWorkspaceStore(
         requestSeqByTab.set(tabId, (requestSeqByTab.get(tabId) ?? 0) + 1);
         ctrl.abort();
         controllers.delete(tabId);
+      }
+      const wsSess = wsSessions.get(tabId);
+      if (wsSess) {
+        wsSeqByTab.set(tabId, (wsSeqByTab.get(tabId) ?? 0) + 1);
+        wsSessions.delete(tabId);
+        wsSess.forceDispose();
       }
 
       const list = tabs();
@@ -1253,6 +1303,14 @@ export function createWorkspaceStore(
     },
 
     updateActiveDraft,
+
+    updateActiveWebSocketConfig(patch: Partial<WebSocketConfig>): void {
+      updateActiveDraft((d) => ({
+        ...d,
+        protocol: "websocket",
+        ws: { ...ensureWebSocketConfig(d.ws), ...patch },
+      }));
+    },
 
     setActiveUrl(url: string): void {
       updateActiveDraft((d) => ({
@@ -1595,6 +1653,453 @@ export function createWorkspaceStore(
     },
 
     // -----------------------------------------------------------------------
+    // WebSocket Execution
+    // -----------------------------------------------------------------------
+
+    async connectActiveWebSocket(): Promise<void> {
+      const tab = activeTab();
+      if (!isWebSocketDraft(tab.draft)) return;
+      const tabId = tab.id;
+
+      // Cleanly tear down any existing session on this tab
+      const existing = wsSessions.get(tabId);
+      const seq = (wsSeqByTab.get(tabId) ?? 0) + 1;
+      wsSeqByTab.set(tabId, seq);
+      if (existing) {
+        wsSessions.delete(tabId);
+        existing.forceDispose();
+      }
+
+      const draftSnapshot = cloneRequestDraft(tab.draft, true);
+      const variables = resolvedVariablesForActiveTab();
+      const prepared = prepareWebSocketHandshake(draftSnapshot, variables);
+
+      const appendTabWsMsg = (
+        msg: WsMessageEntry,
+        patchRuntime?: (prev: RequestTab["wsRuntime"]) => RequestTab["wsRuntime"],
+      ) => {
+        updateTabById(tabId, (t) => {
+          const base = patchRuntime ? patchRuntime(t.wsRuntime) : t.wsRuntime;
+          const nextMessages = [...base.messages, msg];
+          const capped =
+            nextMessages.length > MAX_WS_MESSAGES
+              ? nextMessages.slice(nextMessages.length - MAX_WS_MESSAGES)
+              : nextMessages;
+          return {
+            ...t,
+            wsRuntime: {
+              ...base,
+              messages: capped,
+            },
+          };
+        });
+      };
+
+      if (!prepared.ok) {
+        const errMsg: WsMessageEntry = {
+          id: createId("wsmsg"),
+          timestamp: prepared.error.timestamp,
+          direction: "system",
+          payloadType: "text",
+          text: prepared.error.message,
+          sizeBytes: 0,
+          systemKind: "error",
+        };
+        batch(() => {
+          appendTabWsMsg(errMsg, (prev) => ({
+            ...prev,
+            status: "disconnected",
+            resolvedUrl: prepared.resolvedUrl || null,
+            error: prepared.error,
+          }));
+          appendConsoleEntry({
+            kind: "websocket",
+            id: createId("con"),
+            timestamp: prepared.error.timestamp,
+            event: "error",
+            url: prepared.resolvedUrl || draftSnapshot.url || "(empty URL)",
+            summary: prepared.error.message,
+            errorMessage: prepared.error.message,
+          });
+          prependHistoryEntry({
+            id: createId("hist"),
+            timestamp: prepared.error.timestamp,
+            protocol: "websocket",
+            method: "WS",
+            url: draftSnapshot.url,
+            resolvedUrl: prepared.resolvedUrl || draftSnapshot.url,
+            status: null,
+            statusText: errorStatusLabel(prepared.error),
+            elapsedMs: 0,
+            sizeBytes: 0,
+            errorMessage: prepared.error.message,
+            draft: draftSnapshot,
+          });
+        });
+        showToast(prepared.error.message, "error");
+        return;
+      }
+
+      if (prepared.warnings.length > 0) {
+        for (const w of prepared.warnings) {
+          appendConsoleEntry({
+            kind: "log",
+            id: createId("con"),
+            timestamp: Date.now(),
+            level: "warn",
+            summary: w,
+            details: [],
+          });
+        }
+        showToast(prepared.warnings[0], "info");
+      }
+
+      const resolvedUrl = prepared.resolvedUrl;
+      const headerSummary = Object.entries(prepared.headers)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join("\n");
+
+      batch(() => {
+        updateTabById(tabId, (t) => ({
+          ...t,
+          wsRuntime: {
+            ...t.wsRuntime,
+            status: "connecting",
+            resolvedUrl,
+            error: null,
+            closeCode: null,
+            closeReason: null,
+          },
+        }));
+        appendConsoleEntry({
+          kind: "websocket",
+          id: createId("con"),
+          timestamp: Date.now(),
+          event: "connecting",
+          url: resolvedUrl,
+          summary: `Connecting to ${resolvedUrl}`,
+          details: headerSummary ? `Handshake Headers:\n${headerSummary}` : undefined,
+        });
+      });
+
+      let opened = false;
+      const session = openWebSocketSession({
+        url: resolvedUrl,
+        headers: prepared.headers,
+        timeoutMs: draftSnapshot.settings.timeoutMs,
+        connectImpl: options?.wsConnectImpl,
+        callbacks: {
+          onOpen: ({ elapsedMs }) => {
+            if (wsSeqByTab.get(tabId) !== seq) return;
+            if (!tabs().some((t) => t.id === tabId)) return;
+            opened = true;
+            const now = Date.now();
+            const sysMsg: WsMessageEntry = {
+              id: createId("wsmsg"),
+              timestamp: now,
+              direction: "system",
+              payloadType: "text",
+              text: `Connected to ${resolvedUrl} (${elapsedMs} ms)`,
+              sizeBytes: 0,
+              systemKind: "connected",
+            };
+            batch(() => {
+              appendTabWsMsg(sysMsg, (prev) => ({
+                ...prev,
+                status: "connected",
+                resolvedUrl,
+                connectedAt: now,
+                disconnectedAt: null,
+                handshakeElapsedMs: elapsedMs,
+                error: null,
+                closeCode: null,
+                closeReason: null,
+              }));
+              appendConsoleEntry({
+                kind: "websocket",
+                id: createId("con"),
+                timestamp: now,
+                event: "connected",
+                url: resolvedUrl,
+                summary: `Connected (${elapsedMs} ms)`,
+                elapsedMs,
+              });
+              prependHistoryEntry({
+                id: createId("hist"),
+                timestamp: now,
+                protocol: "websocket",
+                method: "WS",
+                url: draftSnapshot.url,
+                resolvedUrl,
+                status: 101,
+                statusText: "Connected",
+                elapsedMs,
+                sizeBytes: 0,
+                errorMessage: null,
+                draft: draftSnapshot,
+              });
+            });
+          },
+          onMessage: (entry) => {
+            if (wsSeqByTab.get(tabId) !== seq) return;
+            if (!tabs().some((t) => t.id === tabId)) return;
+            const preview =
+              entry.payloadType === "binary"
+                ? `[Binary ${entry.sizeBytes} B] ${(entry.hex ?? "").slice(0, 80)}`
+                : entry.text.length > 120
+                  ? `${entry.text.slice(0, 120)}…`
+                  : entry.text;
+            batch(() => {
+              appendTabWsMsg(entry, (prev) => ({
+                ...prev,
+                receivedCount: prev.receivedCount + 1,
+                receivedBytes: prev.receivedBytes + entry.sizeBytes,
+              }));
+              appendConsoleEntry({
+                kind: "websocket",
+                id: createId("con"),
+                timestamp: entry.timestamp,
+                event: "received",
+                url: resolvedUrl,
+                summary: preview || "(empty frame)",
+                details:
+                  entry.payloadType === "binary"
+                    ? `Hex: ${entry.hex ?? ""}\nBase64: ${entry.base64 ?? ""}`
+                    : entry.text,
+                sizeBytes: entry.sizeBytes,
+              });
+            });
+          },
+          onClose: ({ code, reason, error }) => {
+            if (wsSessions.get(tabId) === session) {
+              wsSessions.delete(tabId);
+            }
+            if (wsSeqByTab.get(tabId) !== seq) return;
+            if (!tabs().some((t) => t.id === tabId)) return;
+
+            const now = Date.now();
+            const isErr = Boolean(error && error.kind !== "aborted");
+            const closeText = isErr
+              ? error!.message
+              : error?.kind === "aborted"
+                ? error.message
+                : reason
+                  ? `Disconnected (${code ?? 1000}: ${reason})`
+                  : `Disconnected (${code ?? 1000})`;
+
+            const sysMsg: WsMessageEntry = {
+              id: createId("wsmsg"),
+              timestamp: now,
+              direction: "system",
+              payloadType: "text",
+              text: closeText,
+              sizeBytes: 0,
+              systemKind: isErr ? "error" : "disconnected",
+              closeCode: code,
+              closeReason: reason || null,
+            };
+
+            batch(() => {
+              appendTabWsMsg(sysMsg, (prev) => ({
+                ...prev,
+                status: "disconnected",
+                disconnectedAt: now,
+                closeCode: code,
+                closeReason: reason || null,
+                error: error ?? null,
+              }));
+              appendConsoleEntry({
+                kind: "websocket",
+                id: createId("con"),
+                timestamp: now,
+                event: isErr ? "error" : "disconnected",
+                url: resolvedUrl,
+                summary: closeText,
+                closeCode: code,
+                closeReason: reason || null,
+                errorMessage: isErr ? error!.message : undefined,
+                elapsedMs: error?.elapsedMs,
+              });
+              if (!opened && error && error.kind !== "aborted") {
+                prependHistoryEntry({
+                  id: createId("hist"),
+                  timestamp: now,
+                  protocol: "websocket",
+                  method: "WS",
+                  url: draftSnapshot.url,
+                  resolvedUrl,
+                  status: null,
+                  statusText: errorStatusLabel(error),
+                  elapsedMs: error.elapsedMs,
+                  sizeBytes: 0,
+                  errorMessage: error.message,
+                  draft: draftSnapshot,
+                });
+              }
+            });
+          },
+        },
+      });
+
+      wsSessions.set(tabId, session);
+    },
+
+    async disconnectActiveWebSocket(): Promise<void> {
+      const tab = activeTab();
+      const tabId = tab.id;
+      const session = wsSessions.get(tabId);
+      if (!session) {
+        if (tab.wsRuntime.status !== "disconnected") {
+          updateTabById(tabId, (t) => ({
+            ...t,
+            wsRuntime: { ...t.wsRuntime, status: "disconnected" },
+          }));
+        }
+        return;
+      }
+
+      if (tab.wsRuntime.status === "connected") {
+        updateTabById(tabId, (t) => ({
+          ...t,
+          wsRuntime: { ...t.wsRuntime, status: "closing" },
+        }));
+      }
+
+      const wsCfg = ensureWebSocketConfig(tab.draft.ws);
+      await session.close(wsCfg.closeCode, wsCfg.closeReason);
+    },
+
+    async sendActiveWebSocketMessage(): Promise<void> {
+      const tab = activeTab();
+      if (!isWebSocketDraft(tab.draft)) return;
+      const tabId = tab.id;
+      const session = wsSessions.get(tabId);
+      if (!session || tab.wsRuntime.status !== "connected") {
+        showToast("Connect to a WebSocket server before sending messages", "error");
+        return;
+      }
+
+      const wsCfg = ensureWebSocketConfig(tab.draft.ws);
+      const variables = resolvedVariablesForActiveTab();
+      const encoded = encodeWebSocketPayload(
+        wsCfg.messageDraft,
+        wsCfg.messageFormat,
+        variables,
+      );
+      if (!encoded.ok) {
+        showToast(encoded.error, "error");
+        return;
+      }
+
+      try {
+        await session.send(encoded.data);
+        const now = Date.now();
+        const entry: WsMessageEntry = {
+          id: createId("wsmsg"),
+          timestamp: now,
+          direction: "sent",
+          payloadType: encoded.payloadType,
+          text: encoded.text,
+          ...(encoded.hex !== undefined ? { hex: encoded.hex } : {}),
+          ...(encoded.base64 !== undefined ? { base64: encoded.base64 } : {}),
+          sizeBytes: encoded.sizeBytes,
+        };
+        const resolvedUrl = tab.wsRuntime.resolvedUrl ?? tab.draft.url;
+        const preview =
+          entry.payloadType === "binary"
+            ? `[Binary ${entry.sizeBytes} B] ${(entry.hex ?? "").slice(0, 80)}`
+            : entry.text.length > 120
+              ? `${entry.text.slice(0, 120)}…`
+              : entry.text;
+
+        batch(() => {
+          updateTabById(tabId, (t) => {
+            const nextMessages = [...t.wsRuntime.messages, entry];
+            const capped =
+              nextMessages.length > MAX_WS_MESSAGES
+                ? nextMessages.slice(nextMessages.length - MAX_WS_MESSAGES)
+                : nextMessages;
+            return {
+              ...t,
+              wsRuntime: {
+                ...t.wsRuntime,
+                sentCount: t.wsRuntime.sentCount + 1,
+                sentBytes: t.wsRuntime.sentBytes + entry.sizeBytes,
+                messages: capped,
+              },
+            };
+          });
+          appendConsoleEntry({
+            kind: "websocket",
+            id: createId("con"),
+            timestamp: now,
+            event: "sent",
+            url: resolvedUrl,
+            summary: preview || "(empty frame)",
+            details:
+              entry.payloadType === "binary"
+                ? `Hex: ${entry.hex ?? ""}\nBase64: ${entry.base64 ?? ""}`
+                : entry.text,
+            sizeBytes: entry.sizeBytes,
+          });
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const now = Date.now();
+        const resolvedUrl = tab.wsRuntime.resolvedUrl ?? tab.draft.url;
+        batch(() => {
+          updateTabById(tabId, (t) => {
+            const errEntry: WsMessageEntry = {
+              id: createId("wsmsg"),
+              timestamp: now,
+              direction: "system",
+              payloadType: "text",
+              text: `Send failed: ${msg}`,
+              sizeBytes: 0,
+              systemKind: "error",
+            };
+            const nextMessages = [...t.wsRuntime.messages, errEntry];
+            return {
+              ...t,
+              wsRuntime: {
+                ...t.wsRuntime,
+                messages:
+                  nextMessages.length > MAX_WS_MESSAGES
+                    ? nextMessages.slice(nextMessages.length - MAX_WS_MESSAGES)
+                    : nextMessages,
+              },
+            };
+          });
+          appendConsoleEntry({
+            kind: "websocket",
+            id: createId("con"),
+            timestamp: now,
+            event: "error",
+            url: resolvedUrl,
+            summary: `Send failed: ${msg}`,
+            errorMessage: msg,
+          });
+        });
+        showToast(`Failed to send WebSocket message: ${msg}`, "error");
+      }
+    },
+
+    clearActiveWebSocketMessages(): void {
+      const tabId = activeTab().id;
+      updateTabById(tabId, (t) => ({
+        ...t,
+        wsRuntime: {
+          ...t.wsRuntime,
+          sentCount: 0,
+          receivedCount: 0,
+          sentBytes: 0,
+          receivedBytes: 0,
+          messages: [],
+        },
+      }));
+    },
+
+    // -----------------------------------------------------------------------
     // Collection, Recursive Folder & Saved Request CRUD
     // -----------------------------------------------------------------------
 
@@ -1851,7 +2356,9 @@ export function createWorkspaceStore(
       const cloned = draft
         ? cloneRequestDraft(draft, true)
         : createBlankRequestDraft();
-      const itemName = cloned.name.trim() || "Untitled Request";
+      const itemName =
+        cloned.name.trim() ||
+        (isWebSocketDraft(cloned) ? "Untitled WebSocket" : "Untitled Request");
       const item: CollectionRequestItem = {
         id: createId("req"),
         name: itemName,
@@ -1894,6 +2401,18 @@ export function createWorkspaceStore(
         ),
       );
       return item;
+    },
+
+    addWebSocketToCollection(
+      collectionId: string,
+      folderId: string | null,
+      draft?: RequestDraft,
+    ): CollectionRequestItem | null {
+      return store.addRequestToCollection(
+        collectionId,
+        folderId,
+        createBlankWebSocketDraft(draft),
+      );
     },
 
     saveActiveTabToCollection(

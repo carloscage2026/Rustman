@@ -10,6 +10,7 @@
 import { List, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { useWorkspace } from "../types/contracts";
+import { getRequestBadgeLabel, isWebSocketDraft } from "../types/models";
 import { MethodBadge } from "./ui";
 
 export function TabBar() {
@@ -30,7 +31,11 @@ export function TabBar() {
       >
         {(tab, index) => {
           const isActive = () => tab().id === ws.activeTabId();
-          const title = () => tab().draft.name.trim() || "Untitled Request";
+          const isWs = () => isWebSocketDraft(tab().draft);
+          const wsStatus = () => tab().wsRuntime.status;
+          const title = () =>
+            tab().draft.name.trim() ||
+            (isWs() ? "Untitled WebSocket" : "Untitled Request");
           return (
             <View
               testID={`tab-item-${index()}`}
@@ -47,7 +52,19 @@ export function TabBar() {
                 onPress={() => ws.selectTab(tab().id)}
                 class="flex-row items-center gap-1.5 py-1 pr-1"
               >
-                <MethodBadge method={tab().draft.method} compact />
+                <MethodBadge method={getRequestBadgeLabel(tab().draft)} compact />
+                <View
+                  testID={`tab-ws-dot-${index()}`}
+                  class={
+                    isWs() && wsStatus() === "connected"
+                      ? "w-1.5 h-1.5 rounded-full bg-emerald-400"
+                      : isWs() &&
+                          (wsStatus() === "connecting" ||
+                            wsStatus() === "closing")
+                        ? "w-1.5 h-1.5 rounded-full bg-amber-400"
+                        : "hidden"
+                  }
+                />
                 <Text
                   class={`text-xs max-w-[152px] line-clamp-1 ${
                     isActive()
@@ -105,10 +122,21 @@ export function TabBar() {
       <Button
         testID="tabbar-new-btn"
         accessibilityLabel="New Request Tab"
+        tooltip="New HTTP Request Tab (Cmd+T)"
         onPress={() => ws.newTab()}
         class="w-7 h-7 items-center justify-center rounded hover:bg-accent active:bg-accent/80"
       >
         <Text class="text-sm font-bold text-foreground">+</Text>
+      </Button>
+
+      <Button
+        testID="tabbar-new-ws-btn"
+        accessibilityLabel="New WebSocket Tab"
+        tooltip="New WebSocket Tab"
+        onPress={() => ws.newWebSocketTab()}
+        class="h-7 px-2 items-center justify-center rounded border border-teal-500/35 bg-teal-500/10 hover:bg-teal-500/20 active:bg-teal-500/25"
+      >
+        <Text class="text-[10px] font-mono font-bold text-teal-400">+ WS</Text>
       </Button>
     </View>
   );

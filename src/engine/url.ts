@@ -150,6 +150,19 @@ export function normalizeRequestUrl(url: string): string {
   return `https://${trimmed}`;
 }
 
+/**
+ * Normalizes a WebSocket URL by trimming whitespace and prepending `ws://` for
+ * loopback hosts or `wss://` otherwise when no scheme is provided.
+ */
+export function normalizeWebSocketUrl(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  if (SCHEME_REGEX.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("//")) return `wss:${trimmed}`;
+  if (LOOPBACK_HOST_REGEX.test(trimmed)) return `ws://${trimmed}`;
+  return `wss://${trimmed}`;
+}
+
 function safeDecodeQueryComponent(input: string): string {
   if (!input) return "";
   return input

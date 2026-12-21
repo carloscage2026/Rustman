@@ -38,6 +38,8 @@ export function methodTextColorClass(method: HttpMethod | string): string {
       return "text-cyan-400";
     case "OPTIONS":
       return "text-slate-400";
+    case "WS":
+      return "text-teal-400";
     default:
       return "text-foreground";
   }
@@ -59,6 +61,8 @@ export function methodBgColorClass(method: HttpMethod | string): string {
       return "bg-cyan-500/15 border-cyan-500/30";
     case "OPTIONS":
       return "bg-slate-500/15 border-slate-500/30";
+    case "WS":
+      return "bg-teal-500/15 border-teal-500/30";
     default:
       return "bg-muted border-border";
   }
@@ -68,6 +72,12 @@ export function statusBadgeClasses(status: number): {
   bg: string;
   text: string;
 } {
+  if (status >= 100 && status < 200) {
+    return {
+      bg: "bg-teal-500/15 border-teal-500/40",
+      text: "text-teal-400",
+    };
+  }
   if (status >= 200 && status < 300) {
     return {
       bg: "bg-emerald-500/15 border-emerald-500/40",

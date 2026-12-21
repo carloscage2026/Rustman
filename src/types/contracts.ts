@@ -33,6 +33,7 @@ import type {
   ScriptConfig,
   SidebarSection,
   ToastMessage,
+  WebSocketConfig,
 } from "./models";
 
 export interface StoreAdapter {
@@ -133,10 +134,12 @@ export interface WorkspaceStore {
 
   // Tab actions
   newTab(draft?: Partial<RequestDraft>): string;
+  newWebSocketTab(draft?: Partial<RequestDraft>): string;
   selectTab(tabId: string): void;
   closeTab(tabId: string): void;
   duplicateTab(tabId: string): string;
   updateActiveDraft(updater: (draft: RequestDraft) => RequestDraft): void;
+  updateActiveWebSocketConfig(patch: Partial<WebSocketConfig>): void;
   setActiveUrl(url: string): void;
   setActiveParams(params: KeyValueRow[]): void;
   setActiveRequestSubTab(tab: RequestSubTab): void;
@@ -146,6 +149,12 @@ export interface WorkspaceStore {
   // HTTP Execution
   sendActiveRequest(): Promise<void>;
   cancelActiveRequest(): void;
+
+  // WebSocket Execution
+  connectActiveWebSocket(): Promise<void>;
+  disconnectActiveWebSocket(): Promise<void>;
+  sendActiveWebSocketMessage(): Promise<void>;
+  clearActiveWebSocketMessages(): void;
 
   // Collection CRUD & Import/Export
   createCollection(name: string): Collection;
@@ -159,6 +168,11 @@ export interface WorkspaceStore {
   renameFolder(collectionId: string, folderId: string, name: string): void;
   deleteFolder(collectionId: string, folderId: string): void;
   addRequestToCollection(
+    collectionId: string,
+    folderId: string | null,
+    draft?: RequestDraft,
+  ): CollectionRequestItem | null;
+  addWebSocketToCollection(
     collectionId: string,
     folderId: string | null,
     draft?: RequestDraft,

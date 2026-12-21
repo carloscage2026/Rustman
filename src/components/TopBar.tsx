@@ -20,6 +20,7 @@ import { Button } from "nsh/base";
 import appIcon from "../../assets/icon.png";
 import { useWorkspace } from "../types/contracts";
 import type { EnvVariable } from "../types/models";
+import { isWebSocketDraft } from "../types/models";
 import { useUpdater } from "../updater";
 import { AppButton, DropdownMenu } from "./ui";
 
@@ -69,6 +70,10 @@ export function TopBar() {
     Math.max(0, activeVarList().length - MAX_PREVIEW_SLOTS);
 
   function handleExportCurl() {
+    if (isWebSocketDraft(ws.activeTab().draft)) {
+      ws.showToast("cURL export is only supported for HTTP requests", "info");
+      return;
+    }
     const curl = ws.exportActiveRequestAsCurl();
     const tabName = ws.activeTab().draft.name || "request";
     ws.openExportModal({

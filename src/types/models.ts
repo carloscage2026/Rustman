@@ -12,6 +12,17 @@ export type HttpMethod =
   | "HEAD"
   | "OPTIONS";
 
+export type RequestProtocol = "http" | "websocket";
+export type RequestBadgeMethod = HttpMethod | "WS";
+export type WsMessageFormat = "text" | "json" | "hex" | "base64";
+export type WsConnectionStatus =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "closing";
+export type WsMessageDirection = "sent" | "received" | "system";
+export type WsFramePayloadType = "text" | "binary";
+
 export const HTTP_METHODS: readonly HttpMethod[] = [
   "GET",
   "POST",
@@ -72,6 +83,50 @@ export interface RequestSettings {
   timeoutMs: number;
   /** Whether to automatically follow 3xx redirects. */
   followRedirects: boolean;
+}
+
+export interface WebSocketConfig {
+  /** Message composer draft text (or hex / base64 string for binary). */
+  messageDraft: string;
+  /** Outbound message format. */
+  messageFormat: WsMessageFormat;
+  /** Close code sent on manual disconnect (1000 or 3000-4999). */
+  closeCode: number;
+  /** Optional close reason sent on manual disconnect (max 123 UTF-8 bytes). */
+  closeReason: string;
+}
+
+export interface WsMessageEntry {
+  id: string;
+  timestamp: number;
+  direction: WsMessageDirection;
+  payloadType: WsFramePayloadType;
+  /** UTF-8 string for text/system frames, or decoded preview for binary frames. */
+  text: string;
+  /** Space-separated hex bytes for binary frames. */
+  hex?: string;
+  /** Base64 encoding for binary frames. */
+  base64?: string;
+  sizeBytes: number;
+  systemKind?: "connected" | "disconnected" | "error";
+  closeCode?: number | null;
+  closeReason?: string | null;
+}
+
+export interface WsTabRuntime {
+  status: WsConnectionStatus;
+  resolvedUrl: string | null;
+  connectedAt: number | null;
+  disconnectedAt: number | null;
+  handshakeElapsedMs: number | null;
+  sentCount: number;
+  receivedCount: number;
+  sentBytes: number;
+  receivedBytes: number;
+  closeCode: number | null;
+  closeReason: string | null;
+  error: RequestExecutionError | null;
+  messages: WsMessageEntry[];
 }
 
 export type ScriptPhase = "prerequest" | "test";
@@ -147,10 +202,26 @@ export interface ConsoleScriptErrorEntry {
   source: ScriptSourceInfo;
 }
 
+export interface ConsoleWebSocketEntry {
+  kind: "websocket";
+  id: string;
+  timestamp: number;
+  event: "connecting" | "connected" | "sent" | "received" | "disconnected" | "error";
+  url: string;
+  summary: string;
+  details?: string;
+  sizeBytes?: number;
+  elapsedMs?: number;
+  closeCode?: number | null;
+  closeReason?: string | null;
+  errorMessage?: string;
+}
+
 export type ConsoleEntry =
   | ConsoleLogEntry
   | ConsoleNetworkEntry
-  | ConsoleScriptErrorEntry;
+  | ConsoleScriptErrorEntry
+  | ConsoleWebSocketEntry;
 
 export type ScopeInspectorTarget =
   | { kind: "collection"; collectionId: string }
@@ -158,6 +229,7 @@ export type ScopeInspectorTarget =
 
 export interface RequestDraft {
   name: string;
+  protocol?: RequestProtocol;
   method: HttpMethod;
   url: string;
   params: KeyValueRow[];
@@ -167,6 +239,7 @@ export interface RequestDraft {
   body: BodyConfig;
   settings: RequestSettings;
   scripts: ScriptConfig;
+  ws?: WebSocketConfig;
 }
 
 export interface ResponseHeader {
@@ -217,6 +290,7 @@ export interface RequestExecutionError {
 }
 
 export type RequestSubTab =
+  | "message"
   | "params"
   | "auth"
   | "headers"
@@ -246,6 +320,7 @@ export interface RequestTab {
   error: RequestExecutionError | null;
   testResults: TestAssertionResult[];
   scriptErrors: ScriptErrorEntry[];
+  wsRuntime: WsTabRuntime;
 }
 
 export interface CollectionRequestItem {
@@ -278,7 +353,8 @@ export interface Collection {
 export interface HistoryEntry {
   id: string;
   timestamp: number;
-  method: HttpMethod;
+  protocol?: RequestProtocol;
+  method: RequestBadgeMethod;
   url: string;
   resolvedUrl: string;
   status: number | null;
@@ -521,6 +597,75 @@ export function createDefaultSettings(): RequestSettings {
   };
 }
 
+export function createDefaultWebSocketConfig(): WebSocketConfig {
+  return {
+    messageDraft: "",
+    messageFormat: "text",
+    closeCode: 1000,
+    closeReason: "",
+  };
+}
+
+export function ensureWebSocketConfig(
+  raw?: Partial<WebSocketConfig> | null,
+): WebSocketConfig {
+  const fmt = raw?.messageFormat;
+  const validFormat: WsMessageFormat =
+    fmt === "json" || fmt === "hex" || fmt === "base64" || fmt === "text"
+      ? fmt
+      : "text";
+  const rawCode = raw?.closeCode;
+  const closeCode =
+    typeof rawCode === "number" &&
+    Number.isInteger(rawCode) &&
+    (rawCode === 1000 || (rawCode >= 3000 && rawCode <= 4999))
+      ? rawCode
+      : 1000;
+  return {
+    messageDraft: typeof raw?.messageDraft === "string" ? raw.messageDraft : "",
+    messageFormat: validFormat,
+    closeCode,
+    closeReason: typeof raw?.closeReason === "string" ? raw.closeReason : "",
+  };
+}
+
+export function createDefaultWsTabRuntime(): WsTabRuntime {
+  return {
+    status: "disconnected",
+    resolvedUrl: null,
+    connectedAt: null,
+    disconnectedAt: null,
+    handshakeElapsedMs: null,
+    sentCount: 0,
+    receivedCount: 0,
+    sentBytes: 0,
+    receivedBytes: 0,
+    closeCode: null,
+    closeReason: null,
+    error: null,
+    messages: [],
+  };
+}
+
+export function getDraftProtocol(
+  draft?: Pick<RequestDraft, "protocol"> | null,
+): RequestProtocol {
+  return draft?.protocol === "websocket" ? "websocket" : "http";
+}
+
+export function isWebSocketDraft(
+  draft?: Pick<RequestDraft, "protocol"> | null,
+): boolean {
+  return getDraftProtocol(draft) === "websocket";
+}
+
+export function getRequestBadgeLabel(
+  draft?: Pick<RequestDraft, "protocol" | "method"> | null,
+): RequestBadgeMethod {
+  if (isWebSocketDraft(draft)) return "WS";
+  return draft?.method ?? "GET";
+}
+
 export function createDefaultScripts(): ScriptConfig {
   return {
     preRequest: "",
@@ -548,8 +693,11 @@ export function hasAnyScript(scripts?: Partial<ScriptConfig> | null): boolean {
 export function createBlankRequestDraft(
   overrides?: Partial<RequestDraft>,
 ): RequestDraft {
+  const protocol = getDraftProtocol(overrides);
+  const isWs = protocol === "websocket";
   return {
-    name: overrides?.name ?? "Untitled Request",
+    name: overrides?.name ?? (isWs ? "Untitled WebSocket" : "Untitled Request"),
+    ...(isWs ? { protocol: "websocket" as const } : {}),
     method: overrides?.method ?? "GET",
     url: overrides?.url ?? "",
     params: overrides?.params ? overrides.params.map((r) => ({ ...r })) : [],
@@ -568,7 +716,20 @@ export function createBlankRequestDraft(
     },
     settings: { ...createDefaultSettings(), ...(overrides?.settings ?? {}) },
     scripts: ensureScripts(overrides?.scripts),
+    ...(isWs || overrides?.ws ? { ws: ensureWebSocketConfig(overrides?.ws) } : {}),
   };
+}
+
+export function createBlankWebSocketDraft(
+  overrides?: Partial<RequestDraft>,
+): RequestDraft {
+  return createBlankRequestDraft({
+    name: "Untitled WebSocket",
+    ...overrides,
+    protocol: "websocket",
+    method: "GET",
+    ws: ensureWebSocketConfig(overrides?.ws),
+  });
 }
 
 /** Deep-clones a RequestDraft while dropping non-serializable File handles when requested. */
@@ -576,8 +737,10 @@ export function cloneRequestDraft(
   draft: RequestDraft,
   stripFiles = false,
 ): RequestDraft {
+  const isWs = isWebSocketDraft(draft);
   return {
     name: draft.name,
+    ...(isWs ? { protocol: "websocket" as const } : {}),
     method: draft.method,
     url: draft.url,
     params: draft.params.map((r) => ({ ...r })),
@@ -596,6 +759,7 @@ export function cloneRequestDraft(
     },
     settings: { ...draft.settings },
     scripts: ensureScripts(draft.scripts),
+    ...(isWs || draft.ws ? { ws: ensureWebSocketConfig(draft.ws) } : {}),
   };
 }
 
@@ -607,14 +771,16 @@ export function createRequestTab(
     savedRequestId: string | null;
   },
 ): RequestTab {
+  const normalizedDraft = createBlankRequestDraft(draft);
+  const isWs = isWebSocketDraft(normalizedDraft);
   return {
     id: createId("tab"),
     collectionId: link?.collectionId ?? null,
     folderId: link?.folderId ?? null,
     savedRequestId: link?.savedRequestId ?? null,
     dirty: false,
-    draft: createBlankRequestDraft(draft),
-    activeRequestTab: "params",
+    draft: normalizedDraft,
+    activeRequestTab: isWs ? "message" : "params",
     activeResponseTab: "pretty",
     loading: false,
     loadingStartedAt: null,
@@ -622,5 +788,6 @@ export function createRequestTab(
     error: null,
     testResults: [],
     scriptErrors: [],
+    wsRuntime: createDefaultWsTabRuntime(),
   };
 }

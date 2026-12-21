@@ -6,11 +6,20 @@ use crate::repo::variables::{delete_variables_for_scope_in_conn, replace_variabl
 use crate::types::{CollectionDto, CollectionFolderDto, CollectionRequestItemDto, now_millis};
 
 fn extract_method_and_url(draft: &serde_json::Value) -> (String, String) {
-    let method = draft
-        .get("method")
+    let is_ws = draft
+        .get("protocol")
         .and_then(|v| v.as_str())
-        .unwrap_or("GET")
-        .to_string();
+        .map(|p| p == "websocket")
+        .unwrap_or(false);
+    let method = if is_ws {
+        "WS".to_string()
+    } else {
+        draft
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or("GET")
+            .to_string()
+    };
     let url = draft
         .get("url")
         .and_then(|v| v.as_str())

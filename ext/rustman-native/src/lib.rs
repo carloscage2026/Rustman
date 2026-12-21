@@ -624,4 +624,93 @@ mod tests {
         drop(conn);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn websocket_requests_session_tabs_and_history_roundtrip() {
+        let mut conn = db::open_connection(":memory:test-ws").unwrap();
+
+        let ws_draft = serde_json::json!({
+            "name": "Echo Socket",
+            "protocol": "websocket",
+            "method": "GET",
+            "url": "wss://echo.websocket.events",
+            "params": [],
+            "headers": [{ "id": "kv_1", "key": "X-Client", "value": "rustman", "enabled": true }],
+            "cookies": [],
+            "auth": { "type": "none" },
+            "body": { "mode": "none", "rawLanguage": "json", "raw": "", "urlencoded": [], "formdata": [] },
+            "settings": { "timeoutMs": 15000, "followRedirects": true },
+            "scripts": { "preRequest": "", "postResponse": "" },
+            "ws": {
+                "messageDraft": "{\"hello\":\"ws\"}",
+                "messageFormat": "json",
+                "closeCode": 1000,
+                "closeReason": "done"
+            }
+        });
+
+        let col = CollectionDto {
+            id: "col_ws".into(),
+            name: "Realtime".into(),
+            description: None,
+            folders: vec![],
+            requests: vec![CollectionRequestItemDto {
+                id: "req_ws_1".into(),
+                name: "Echo Socket".into(),
+                draft: ws_draft.clone(),
+                updated_at: 300,
+            }],
+            scripts: None,
+            variables: None,
+            created_at: 300,
+            updated_at: 300,
+        };
+        repo::collections::upsert_collection_tree(&mut conn, &col, 0).unwrap();
+
+        // Confirm indexed `requests.method` column stores "WS" for WebSocket drafts
+        let stored_method: String = conn
+            .query_row(
+                "SELECT method FROM requests WHERE id = 'req_ws_1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_method, "WS");
+
+        // Save WebSocket session tab & history entry
+        let tabs = vec![PersistedSessionTabDto {
+            id: "tab_ws".into(),
+            collection_id: Some("col_ws".into()),
+            folder_id: None,
+            saved_request_id: Some("req_ws_1".into()),
+            dirty: false,
+            active_request_tab: "message".into(),
+            active_response_tab: "pretty".into(),
+            draft: ws_draft.clone(),
+        }];
+        repo::session::save_session(&mut conn, &tabs, Some("tab_ws")).unwrap();
+
+        let hist = HistoryEntryDto {
+            id: "hist_ws_1".into(),
+            timestamp: 500,
+            method: "WS".into(),
+            url: "wss://echo.websocket.events".into(),
+            resolved_url: "wss://echo.websocket.events".into(),
+            status: Some(101),
+            status_text: "Connected".into(),
+            elapsed_ms: 42,
+            size_bytes: 0,
+            error_message: None,
+            draft: ws_draft,
+        };
+        repo::history::append_history(&mut conn, &hist, 100).unwrap();
+
+        let loaded = repo::bootstrap::load_workspace(&conn).unwrap();
+        assert_eq!(loaded.collections[0].requests[0].draft["protocol"], "websocket");
+        assert_eq!(loaded.collections[0].requests[0].draft["ws"]["messageFormat"], "json");
+        assert_eq!(loaded.tabs[0].active_request_tab, "message");
+        assert_eq!(loaded.tabs[0].draft["protocol"], "websocket");
+        assert_eq!(loaded.history[0].method, "WS");
+        assert_eq!(loaded.history[0].status, Some(101));
+    }
 }
