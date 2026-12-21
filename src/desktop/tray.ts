@@ -13,24 +13,18 @@
 import { effect } from "nsh";
 import {
   Application,
-  currentWindow,
   isAvailable as isDesktopAvailable,
   Tray,
 } from "nsh/desktop";
-import type { WindowRef } from "nsh/desktop";
 import appIcon from "../../assets/icon.png";
+import {
+  bringMainWindowToFront,
+  captureMainWindow,
+} from "./singleInstance";
 
 export interface SystemTrayOptions {
   onNewTab: () => void;
   onCheckForUpdates?: () => void;
-}
-
-function captureMainWindow(): WindowRef | null {
-  try {
-    return currentWindow();
-  } catch {
-    return null;
-  }
 }
 
 export function setupSystemTray(options: SystemTrayOptions): void {
@@ -41,12 +35,7 @@ export function setupSystemTray(options: SystemTrayOptions): void {
   const mainWindow = captureMainWindow();
 
   const showMainWindow = () => {
-    try {
-      mainWindow?.show();
-      mainWindow?.focus();
-    } catch {
-      // Ignore if window is unavailable in a headless test host
-    }
+    bringMainWindowToFront(mainWindow);
   };
 
   effect(() => {

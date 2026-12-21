@@ -44,4 +44,8 @@ test("mounts Rustman workspace shell, exercises dropdown/modal/tabs, and sends a
   );
 
   expect(app.texts().some((t) => t.includes("200"))).toBe(true);
+
+  // Single-instance reopen lifecycle (macOS Dock click / Windows & Linux second launch)
+  await app.reopen();
+  expect(app.shows("id:rustman-root")).toBe(true);
 });

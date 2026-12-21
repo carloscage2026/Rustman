@@ -17,6 +17,7 @@ import { Sidebar } from "./src/components/Sidebar";
 import { TabBar } from "./src/components/TabBar";
 import { TopBar } from "./src/components/TopBar";
 import { AppButton, ToastBanner, Visible } from "./src/components/ui";
+import { setupSingleInstanceLifecycle } from "./src/desktop/singleInstance";
 import { setupSystemTray } from "./src/desktop/tray";
 import { createWorkspaceStore } from "./src/state/workspace";
 import { WorkspaceContext } from "./src/types/contracts";
@@ -30,6 +31,9 @@ function WorkspaceShell() {
 
   // Trigger non-blocking quiet update check on startup (packaged builds only)
   void updater.runStartupCheck();
+
+  // Ensure single-instance reopen / secondInstance events restore & focus the main window
+  setupSingleInstanceLifecycle();
 
   // Register system tray icon (shares assets/icon.png with app icon & TopBar)
   setupSystemTray({
