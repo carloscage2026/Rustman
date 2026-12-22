@@ -17,12 +17,14 @@ import {
   Tray,
 } from "nsh/desktop";
 import appIcon from "../../assets/icon.png";
+import type { TranslationKey, TranslationParams } from "../i18n";
 import {
   bringMainWindowToFront,
   captureMainWindow,
 } from "./singleInstance";
 
 export interface SystemTrayOptions {
+  t?: (key: TranslationKey, params?: TranslationParams) => string;
   onNewTab: () => void;
   onCheckForUpdates?: () => void;
   /** "2 schedules · next 09:00", or `null` without schedules; read reactively. */
@@ -42,6 +44,7 @@ export function setupSystemTray(options: SystemTrayOptions): void {
   };
 
   effect(() => {
+    const t = options.t;
     const schedules = options.scheduleSummary?.() ?? { label: null, paused: false };
     try {
       Tray.set({
@@ -52,13 +55,13 @@ export function setupSystemTray(options: SystemTrayOptions): void {
         },
         menu: [
           {
-            label: "Show Rustman",
+            label: t ? t("tray.showRustman") : "Show Rustman",
             onSelect: () => {
               showMainWindow();
             },
           },
           {
-            label: "New Request Tab",
+            label: t ? t("tray.newRequestTab") : "New Request Tab",
             onSelect: () => {
               showMainWindow();
               options.onNewTab();
@@ -68,13 +71,15 @@ export function setupSystemTray(options: SystemTrayOptions): void {
           schedules.label ? { label: schedules.label, disabled: true } : null,
           schedules.label && options.onTogglePauseSchedules
             ? {
-                label: schedules.paused ? "Resume Schedules" : "Pause Schedules",
+                label: schedules.paused
+                  ? t ? t("tray.resumeSchedules") : "Resume Schedules"
+                  : t ? t("tray.pauseSchedules") : "Pause Schedules",
                 onSelect: () => options.onTogglePauseSchedules?.(),
               }
             : null,
           options.onCheckForUpdates
             ? {
-                label: "Check for Updates…",
+                label: t ? t("tray.checkForUpdates") : "Check for Updates…",
                 onSelect: () => {
                   showMainWindow();
                   options.onCheckForUpdates?.();
@@ -83,7 +88,7 @@ export function setupSystemTray(options: SystemTrayOptions): void {
             : null,
           { type: "separator" },
           {
-            label: "Quit Rustman",
+            label: t ? t("tray.quitRustman") : "Quit Rustman",
             onSelect: () => {
               Application.quit();
             },

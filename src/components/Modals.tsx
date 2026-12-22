@@ -19,6 +19,7 @@
 
 import { Clipboard, computed, effect, Picker, signal, Text, View } from "nsh";
 import { Input, Tab, Tabs } from "nsh/base";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type { CollectionFolder, ImportModalMode } from "../types/models";
 import type { DropdownOption } from "./ui";
@@ -47,6 +48,7 @@ function flattenFoldersToOptions(
 
 export function Modals() {
   const ws = useWorkspace();
+  const { t } = useI18n();
 
   // =========================================================================
   // 1. Import Modal State
@@ -224,7 +226,7 @@ export function Modals() {
       return [
         {
           value: NO_COLLECTION_VALUE,
-          label: "No Collections (create one below)",
+          label: t("modals.noCollectionsCreateOneBelow"),
           disabled: true,
         },
       ];
@@ -234,7 +236,7 @@ export function Modals() {
 
   const saveFolderOptions = computed<DropdownOption[]>(() => {
     const base: DropdownOption[] = [
-      { value: ROOT_FOLDER_VALUE, label: "Root (Collection Top-Level)" },
+      { value: ROOT_FOLDER_VALUE, label: t("modals.rootCollection") },
     ];
     const col = ws.collections().find((c) => c.id === saveCollectionId());
     if (!col) return base;
@@ -377,12 +379,12 @@ export function Modals() {
         testID="import-dialog"
         open={ws.importModalOpen()}
         onClose={() => ws.closeImportModal()}
-        title="Import Request or Collection"
+        title={t("modals.importRequestOrCollection")}
         widthClass="w-[560px]"
       >
         <Tabs
           orientation="horizontal"
-          accessibilityLabel="Import format"
+          accessibilityLabel={t("modals.importFormat")}
           class="flex-row border-b border-border gap-1"
         >
           <Tab
@@ -391,7 +393,9 @@ export function Modals() {
             onPress={() => switchImportMode("curl")}
             class="px-3 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-muted/60"
           >
-            <Text class="text-xs font-medium text-foreground">cURL Command</Text>
+            <Text class="text-xs font-medium text-foreground">
+              {t("modals.curlCommand")}
+            </Text>
           </Tab>
           <Tab
             testID="import-tab-postman"
@@ -413,11 +417,11 @@ export function Modals() {
         >
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-xs text-muted-foreground flex-1">
-              Paste a cURL command to open it in a new request tab.
+              {t("modals.pasteACurlCommandToOpen")}
             </Text>
             <AppButton
               testID="import-curl-paste-btn"
-              label="Paste Clipboard"
+              label={t("modals.pasteClipboard")}
               variant="secondary"
               size="xs"
               onPress={() => void handlePasteCurlClipboard()}
@@ -449,11 +453,15 @@ export function Modals() {
         >
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-xs text-muted-foreground flex-1">
-              Paste Postman Collection v2.1 JSON or import a `.json` file.
+              {t("modals.pastePostmanCollectionV21Json")}
             </Text>
             <AppButton
               testID="import-postman-file-btn"
-              label={importingFile() ? "Reading..." : "Choose .json File..."}
+              label={
+                importingFile()
+                  ? t("modals.reading")
+                  : t("modals.chooseJsonFile")
+              }
               variant="secondary"
               size="xs"
               disabled={importingFile()}
@@ -477,11 +485,11 @@ export function Modals() {
 
           <View class="flex-row items-center justify-between gap-2 rounded border border-primary/30 bg-primary/10 px-2.5 py-2">
             <Text class="text-[11px] text-foreground flex-1">
-              Migrating multiple collections, environments, globals, or a Postman backup?
+              {t("modals.migratingMultipleCollectionsEnvironmentsGlob")}
             </Text>
             <AppButton
               testID="import-open-migration-wizard-btn"
-              label="Open Migration Wizard →"
+              label={t("modals.openMigrationWizard")}
               variant="secondary"
               size="xs"
               onPress={() => {
@@ -523,14 +531,16 @@ export function Modals() {
         <View class="flex-row items-center justify-end gap-2 pt-1 border-t border-border">
           <AppButton
             testID="import-cancel-btn"
-            label="Cancel"
+            label={t("common.cancel")}
             variant="ghost"
             onPress={() => ws.closeImportModal()}
           />
           <AppButton
             testID="import-submit-btn"
             label={
-              importMode() === "curl" ? "Import cURL" : "Import Collection"
+              importMode() === "curl"
+                ? t("modals.importCurl")
+                : t("modals.importCollection")
             }
             variant="primary"
             onPress={handleImportSubmit}
@@ -545,19 +555,19 @@ export function Modals() {
         testID="save-dialog"
         open={ws.saveModalOpen()}
         onClose={() => ws.closeSaveModal()}
-        title="Save Request to Collection"
+        title={t("modals.saveRequestToCollection")}
         widthClass="w-[460px]"
       >
         <View class="flex-col gap-3">
           {/* Request Name */}
           <View class="flex-col gap-1">
             <Text class="text-xs font-medium text-foreground">
-              Request Name
+              {t("sidebar.collections.requestNameLabel")}
             </Text>
             <Input
               testID="save-name-input"
               value={saveName()}
-              placeholder="e.g. List Users"
+              placeholder={t("modals.eGListUsers")}
               submitBehavior="submit"
               onChange={({ value }) => {
                 saveName.set(value);
@@ -572,11 +582,15 @@ export function Modals() {
           <View class="flex-col gap-1.5">
             <View class="flex-row items-center justify-between">
               <Text class="text-xs font-medium text-foreground">
-                Collection
+                {t("modals.collection")}
               </Text>
               <AppButton
                 testID="save-new-col-toggle"
-                label={creatingSaveCol() ? "Hide New" : "+ New Collection"}
+                label={
+                  creatingSaveCol()
+                    ? t("modals.hideNew")
+                    : t("modals.newCollection")
+                }
                 variant="ghost"
                 size="xs"
                 onPress={() => creatingSaveCol.update((v) => !v)}
@@ -593,7 +607,7 @@ export function Modals() {
                 saveFolderId.set(ROOT_FOLDER_VALUE);
                 if (saveError()) saveError.set(null);
               }}
-              placeholder="Select Collection"
+              placeholder={t("modals.selectCollection")}
               triggerClass="w-full"
               popupClass="min-w-[260px]"
             />
@@ -610,7 +624,7 @@ export function Modals() {
               <Input
                 testID="save-new-col-input"
                 value={newSaveColName()}
-                placeholder="New collection name..."
+                placeholder={t("modals.newCollectionName")}
                 submitBehavior="submit"
                 onChange={({ value }) => newSaveColName.set(value)}
                 onSubmit={handleQuickCreateCollection}
@@ -618,7 +632,7 @@ export function Modals() {
               />
               <AppButton
                 testID="save-new-col-create-btn"
-                label="Create"
+                label={t("common.create")}
                 variant="secondary"
                 size="xs"
                 onPress={handleQuickCreateCollection}
@@ -629,7 +643,7 @@ export function Modals() {
           {/* Folder Picker */}
           <View class="flex-col gap-1">
             <Text class="text-xs font-medium text-foreground">
-              Folder (optional)
+              {t("modals.folderOptional")}
             </Text>
             <DropdownMenu
               triggerTestID="save-folder-select"
@@ -637,7 +651,7 @@ export function Modals() {
               options={saveFolderOptions()}
               value={saveFolderId()}
               onChange={(val) => saveFolderId.set(val)}
-              placeholder="Root (Collection Top-Level)"
+              placeholder={t("modals.rootCollection")}
               triggerClass="w-full"
               popupClass="min-w-[260px]"
             />
@@ -659,13 +673,13 @@ export function Modals() {
         <View class="flex-row items-center justify-end gap-2 pt-1 border-t border-border">
           <AppButton
             testID="save-cancel-btn"
-            label="Cancel"
+            label={t("common.cancel")}
             variant="ghost"
             onPress={() => ws.closeSaveModal()}
           />
           <AppButton
             testID="save-submit-btn"
-            label="Save Request"
+            label={t("modals.saveRequest")}
             variant="primary"
             onPress={handleSaveSubmit}
           />
@@ -679,7 +693,7 @@ export function Modals() {
         testID="export-dialog"
         open={ws.exportModalData() !== null}
         onClose={() => ws.closeExportModal()}
-        title={ws.exportModalData()?.title ?? "Export"}
+        title={ws.exportModalData()?.title ?? t("modals.export")}
         widthClass="w-[580px]"
       >
         <View class="flex-row items-center justify-between gap-2">
@@ -696,7 +710,7 @@ export function Modals() {
             </Text>
           </View>
           <Text class="text-[11px] font-mono text-muted-foreground">
-            {`${ws.exportModalData()?.content.length ?? 0} chars`}
+            {t("modals.countChars", { count: ws.exportModalData()?.content.length ?? 0 })}
           </Text>
         </View>
 
@@ -725,13 +739,21 @@ export function Modals() {
           <View class="flex-row items-center gap-2">
             <AppButton
               testID="export-copy-btn"
-              label={exportCopied() ? "Copied!" : "Copy to Clipboard"}
+              label={
+                exportCopied()
+                  ? t("modals.copied")
+                  : t("modals.copyToClipboard")
+              }
               variant="primary"
               onPress={() => void handleExportCopy()}
             />
             <AppButton
               testID="export-save-file-btn"
-              label={exportSaving() ? "Saving..." : "Save to Data Dir"}
+              label={
+                exportSaving()
+                  ? t("modals.saving")
+                  : t("modals.saveToDataDir")
+              }
               variant="secondary"
               disabled={exportSaving()}
               onPress={() => void handleExportSaveToFile()}
@@ -739,7 +761,7 @@ export function Modals() {
           </View>
           <AppButton
             testID="export-close-btn"
-            label="Close"
+            label={t("common.close")}
             variant="ghost"
             onPress={() => ws.closeExportModal()}
           />
@@ -753,12 +775,12 @@ export function Modals() {
         testID="prompt-dialog"
         open={ws.promptModalData() !== null}
         onClose={() => ws.closePromptModal()}
-        title={ws.promptModalData()?.title ?? "Rename"}
+        title={ws.promptModalData()?.title ?? t("common.rename")}
         widthClass="w-[420px]"
       >
         <View class="flex-col gap-2">
           <Text class="text-xs font-medium text-foreground">
-            {ws.promptModalData()?.label ?? "Name"}
+            {ws.promptModalData()?.label ?? t("common.name")}
           </Text>
           <Input
             testID="prompt-input"
@@ -787,13 +809,13 @@ export function Modals() {
         <View class="flex-row items-center justify-end gap-2 pt-1 border-t border-border">
           <AppButton
             testID="prompt-cancel-btn"
-            label="Cancel"
+            label={t("common.cancel")}
             variant="ghost"
             onPress={() => ws.closePromptModal()}
           />
           <AppButton
             testID="prompt-submit-btn"
-            label={ws.promptModalData()?.submitLabel ?? "Save"}
+            label={ws.promptModalData()?.submitLabel ?? t("common.save")}
             variant="primary"
             onPress={handlePromptSubmit}
           />

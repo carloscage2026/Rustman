@@ -16,6 +16,7 @@ import type { LoadStage, LoadTestConfig, LoadThreshold, StartCheck, ThresholdMet
 import { childSlots, useTesting } from "../../testing";
 import type { ScenarioStep } from "../../testing";
 import { useWorkspace } from "../../types/contracts";
+import { useI18n } from "../../i18n";
 import type { CollectionFolder } from "../../types/models";
 import { createId } from "../../types/models";
 import { formatDateTime } from "../testing/ReportView";
@@ -102,6 +103,7 @@ export function LoadTestEditor() {
   const ws = useWorkspace();
   const testing = useTesting();
   const loads = useLoadTests();
+  const { t } = useI18n();
   const check = signal<StartCheck | null>(null);
   const checkError = signal<string | null>(null);
   const confirming = signal(false);
@@ -235,10 +237,10 @@ export function LoadTestEditor() {
           <Text class="text-[11px] text-muted-foreground">
             {`peak ${peak()} ${test()?.model === "arrival" ? "iterations/s" : "VUs"} · ${Math.round(totalSec())} s`}
           </Text>
-          <AppButton testID="loadtest-check" label="Check" variant="secondary" size="sm" onPress={() => void runCheck()} />
+          <AppButton testID="loadtest-check" label={t("loadtest.check")} variant="secondary" size="sm" onPress={() => void runCheck()} />
           <AppButton
             testID="loadtest-duplicate"
-            label="Duplicate"
+            label={t("common.duplicate")}
             variant="ghost"
             size="sm"
             onPress={() => {
@@ -249,7 +251,7 @@ export function LoadTestEditor() {
           />
           <AppButton
             testID="loadtest-delete"
-            label="Delete"
+            label={t("common.delete")}
             variant="danger"
             size="sm"
             onPress={() => {
@@ -259,7 +261,7 @@ export function LoadTestEditor() {
           />
           <AppButton
             testID="loadtest-start"
-            label={loads.running() ? "A Test Is Running" : "Start…"}
+            label={loads.running() ? t("loadtest.aTestIsRunning") : t("loadtest.start")}
             variant="primary"
             size="sm"
             disabled={loads.running() || !test()?.source || !loads.available()}
@@ -322,22 +324,22 @@ export function LoadTestEditor() {
 
         {/* Tabs: the panes fit without scrolling (wheel scrolling aborts NSH 0.8.1 on macOS 13). */}
         <View class="flex-row items-center gap-1 border-b border-border pb-2">
-          <AppButton testID="loadtest-tab-setup" label="Setup" size="xs" variant={tab() === "setup" ? "primary" : "ghost"}
+          <AppButton testID="loadtest-tab-setup" label={t("loadtest.tabSetup")} size="xs" variant={tab() === "setup" ? "primary" : "ghost"}
             onPress={() => tab.set("setup")} />
-          <AppButton testID="loadtest-tab-thresholds" label={`Thresholds · ${thresholds().length}`} size="xs"
+          <AppButton testID="loadtest-tab-thresholds" label={t("loadtest.tabThresholds", { count: thresholds().length })} size="xs"
             variant={tab() === "thresholds" ? "primary" : "ghost"} onPress={() => tab.set("thresholds")} />
-          <AppButton testID="loadtest-tab-results" label={`Results · ${pastRuns().length}`} size="xs"
+          <AppButton testID="loadtest-tab-results" label={t("loadtest.tabResults", { count: pastRuns().length })} size="xs"
             variant={tab() === "results" ? "primary" : "ghost"} onPress={() => tab.set("results")} />
         </View>
         <Visible when={tab() === "setup"} testID="loadtest-pane-setup" class="flex-row flex-1 gap-3">
           <View class="flex-col flex-1 gap-3">
-            <Section title="What runs">
+            <Section title={t("loadtest.whatRuns")}>
               <View class="flex-row items-center gap-2">
-                <Label text="Send" />
+                <Label text={t("loadtest.send")} />
                 <DropdownMenu
                   options={sourceOptions()}
                   value={sourceValue()}
-                  placeholder="Choose a scenario, collection or folder"
+                  placeholder={t("loadtest.chooseTarget")}
                   onChange={setSource}
                   triggerTestID="loadtest-source"
                   optionTestIDPrefix="loadtest-source-opt"
@@ -345,9 +347,9 @@ export function LoadTestEditor() {
                 />
               </View>
               <View class="flex-row items-center gap-2">
-                <Label text="Environment" />
+                <Label text={t("loadtest.environment")} />
                 <DropdownMenu
-                  options={[{ value: "__none__", label: "No environment" }, ...ws.environments().map((e) => ({ value: e.id, label: e.name }))]}
+                  options={[{ value: "__none__", label: t("loadtest.noEnvironment") }, ...ws.environments().map((e) => ({ value: e.id, label: e.name }))]}
                   value={test()?.environmentId ?? "__none__"}
                   onChange={(v) => update((t) => ({ ...t, environmentId: v === "__none__" ? null : v }))}
                   triggerTestID="loadtest-env"
@@ -355,9 +357,9 @@ export function LoadTestEditor() {
                 />
               </View>
               <View class="flex-row items-center gap-2">
-                <Label text="Data file" />
+                <Label text={t("loadtest.dataFile")} />
                 <DropdownMenu
-                  options={[{ value: "__none__", label: "None" }, ...testing.dataFiles().map((f) => ({ value: f.id, label: `${f.name} · ${f.rowCount} rows` }))]}
+                  options={[{ value: "__none__", label: t("common.none") }, ...testing.dataFiles().map((f) => ({ value: f.id, label: t("loadtest.dataFileOption", { name: f.name, rows: f.rowCount }) }))]}
                   value={test()?.dataFileId ?? "__none__"}
                   onChange={(v) => update((t) => ({ ...t, dataFileId: v === "__none__" ? null : v }))}
                   triggerTestID="loadtest-data"

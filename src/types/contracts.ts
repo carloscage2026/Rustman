@@ -125,6 +125,8 @@ export interface WorkspaceStore {
   activeTabId(): string;
   activeTab(): RequestTab;
   sidebarSection(): SidebarSection;
+  sidebarCollapsed(): boolean;
+  sidebarWidth(): number;
   sidebarExpandedIds(): string[];
   sidebarSearch(): string;
   responseWordWrap(): boolean;
@@ -142,6 +144,7 @@ export interface WorkspaceStore {
   newWebSocketTab(draft?: Partial<RequestDraft>): string;
   selectTab(tabId: string): void;
   closeTab(tabId: string): void;
+  closeOtherTabs(tabId: string): void;
   duplicateTab(tabId: string): string;
   updateActiveDraft(updater: (draft: RequestDraft) => RequestDraft): void;
   updateActiveWebSocketConfig(patch: Partial<WebSocketConfig>): void;
@@ -259,6 +262,9 @@ export interface WorkspaceStore {
 
   // Sidebar / Modal / Toast actions
   setSidebarSection(section: SidebarSection): void;
+  toggleSidebarCollapsed(): void;
+  setSidebarCollapsed(collapsed: boolean): void;
+  setSidebarWidth(width: number): void;
   toggleSidebarNodeExpanded(nodeId: string): void;
   setSidebarNodeExpanded(nodeId: string, expanded: boolean): void;
   setSidebarSearch(query: string): void;

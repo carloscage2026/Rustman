@@ -15,6 +15,7 @@ import { describeTrigger, formatLocalTime, MAX_WEBHOOKS, nextRuns, useScheduler 
 import type { NotifyWhen, Schedule, ScheduleTrigger, WebhookConfig, WebhookPreset } from "../../scheduler";
 import { useTesting } from "../../testing";
 import { useWorkspace } from "../../types/contracts";
+import { useI18n } from "../../i18n";
 import type { CollectionFolder } from "../../types/models";
 import { createId } from "../../types/models";
 import { formatDateTime, runStatusClasses } from "../testing/ReportView";
@@ -88,6 +89,7 @@ export function ScheduleEditor() {
   const ws = useWorkspace();
   const testing = useTesting();
   const scheduler = useScheduler();
+  const { t } = useI18n();
 
   const scheduleId = computed(() => {
     const view = ws.mainView();
@@ -187,10 +189,10 @@ export function ScheduleEditor() {
             indicatorClass="w-4 h-4 rounded border border-input bg-card items-center justify-center checked:bg-primary checked:border-primary"
             indicator={<Text class={schedule()?.enabled ? "text-[10px] font-bold text-primary-foreground" : "text-[10px] opacity-0"}>✓</Text>}
           />
-          <Text class="text-xs text-foreground">{schedule()?.enabled ? "On" : "Off"}</Text>
+          <Text class="text-xs text-foreground">{schedule()?.enabled ? t("schedule.on") : t("schedule.off")}</Text>
           <AppButton
             testID="schedule-run-now"
-            label="Run Now"
+            label={t("testing.runNow")}
             variant="primary"
             size="sm"
             disabled={!schedule()?.target || targetMissing() || scheduler.busyIds().includes(scheduleId() ?? "")}
@@ -201,7 +203,7 @@ export function ScheduleEditor() {
           />
           <AppButton
             testID="schedule-delete"
-            label="Delete"
+            label={t("common.delete")}
             variant="danger"
             size="sm"
             onPress={() => {
@@ -224,7 +226,7 @@ export function ScheduleEditor() {
           </Text>
           <AppButton
             testID="schedule-open-last"
-            label="Open Last Report"
+            label={t("schedule.openLastReport")}
             variant="ghost"
             size="xs"
             class={schedule()?.lastRunId ? "" : "hidden"}
@@ -249,13 +251,13 @@ export function ScheduleEditor() {
 
         <View class="flex-row flex-1 gap-3">
           <View class="flex-col flex-1 gap-3">
-            <Section title="What runs">
+            <Section title={t("schedule.whatRuns")}>
               <View class="flex-row items-center gap-2">
-                <Label text="Run" />
+                <Label text={t("schedule.run")} />
                 <DropdownMenu
                   options={targetOptions()}
                   value={targetValue()}
-                  placeholder="Choose a scenario, collection or folder"
+                  placeholder={t("schedule.chooseAScenarioCollectionOrFolder")}
                   onChange={setTarget}
                   triggerTestID="schedule-target"
                   optionTestIDPrefix="schedule-target-opt"
@@ -263,12 +265,12 @@ export function ScheduleEditor() {
                 />
               </View>
               <Text class={targetMissing() ? "text-[11px] text-rose-400" : "hidden"}>
-                What this schedule ran was deleted; choose another.
+                {t("schedule.whatThisScheduleRanWasDeleted")}
               </Text>
               <View class="flex-row items-center gap-2">
-                <Label text="Environment" />
+                <Label text={t("runSettings.environment")} />
                 <DropdownMenu
-                  options={[{ value: "__none__", label: "No environment" }, ...ws.environments().map((e) => ({ value: e.id, label: e.name }))]}
+                  options={[{ value: "__none__", label: t("runSettings.noEnvironment") }, ...ws.environments().map((e) => ({ value: e.id, label: e.name }))]}
                   value={schedule()?.environmentId ?? "__none__"}
                   onChange={(v) => update((s) => ({ ...s, environmentId: v === "__none__" ? null : v }))}
                   triggerTestID="schedule-env"
@@ -277,13 +279,13 @@ export function ScheduleEditor() {
                 />
               </View>
               <Text class="text-[11px] text-muted-foreground">
-                Scheduled runs keep variables to themselves, start with an empty cookie jar and save details of failed steps.
+                {t("schedule.scheduledRunsKeepVariablesToThemselves")}
               </Text>
             </Section>
 
-            <Section title="When">
+            <Section title={t("schedule.when")}>
               <View class="flex-row items-center gap-2">
-                <Label text="Repeat" />
+                <Label text={t("schedule.repeat")} />
                 <DropdownMenu
                   options={TRIGGER_KINDS}
                   value={trigger()?.kind ?? "daily"}

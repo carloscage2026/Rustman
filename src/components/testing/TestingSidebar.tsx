@@ -15,6 +15,7 @@ import { formatLocalTime, useScheduler } from "../../scheduler";
 import type { Schedule } from "../../scheduler";
 import { useLoadTests } from "../../loadtest";
 import type { LoadTestConfig } from "../../loadtest";
+import { useI18n } from "../../i18n";
 import { useWorkspace } from "../../types/contracts";
 import { formatDateTime, runStatusClasses } from "./ReportView";
 import { pickAndImportDataFile } from "./RunSettingsForm";
@@ -41,6 +42,7 @@ export function TestingSidebar() {
   const testing = useTesting();
   const scheduler = useScheduler();
   const loads = useLoadTests();
+  const { t } = useI18n();
   const menu = signal<MenuTarget | null>(null);
 
   const query = computed(() => ws.sidebarSearch().trim().toLowerCase());
@@ -57,43 +59,73 @@ export function TestingSidebar() {
     const files = testing.dataFiles().filter((f) => match(f.name));
     const runs = recent.filter((r) => match(r.sourceName));
     const out: Row[] = [
-      { kind: "header", key: "h:scenarios", title: "Scenarios", group: "scenarios", count: scenarios.length },
+      { kind: "header", key: "h:scenarios", title: t("testing.scenarios"), group: "scenarios", count: scenarios.length },
     ];
     if (scenarios.length === 0) {
-      out.push({ kind: "empty", key: "e:scenarios", text: q ? "No matching scenarios." : "No scenarios yet. Create one, or save a collection run as one." });
+      out.push({
+        kind: "empty",
+        key: "e:scenarios",
+        text: q
+          ? t("testing.noMatchingScenarios")
+          : t("testing.noScenariosYetCreateOneOr"),
+      });
     }
     for (const s of scenarios) {
       out.push({ kind: "scenario", key: `s:${s.id}`, scenario: s, lastStatus: lastStatus.get(s.id) ?? null });
     }
     const schedules = scheduler.schedules().filter((s) => match(s.name));
-    out.push({ kind: "header", key: "h:schedules", title: "Schedules", group: "schedules", count: schedules.length });
+    out.push({ kind: "header", key: "h:schedules", title: t("testing.schedules"), group: "schedules", count: schedules.length });
     if (schedules.length === 0) {
-      out.push({ kind: "empty", key: "e:schedules", text: q ? "No matching schedules." : "Run a scenario, collection or folder at set times while Rustman runs." });
+      out.push({
+        kind: "empty",
+        key: "e:schedules",
+        text: q
+          ? t("testing.noMatchingSchedules")
+          : t("testing.runAScenarioCollectionOrFolder"),
+      });
     }
     for (const sch of schedules) out.push({ kind: "schedule", key: `sch:${sch.id}`, schedule: sch });
-    const loadTests = loads.tests().filter((t) => match(t.name));
-    out.push({ kind: "header", key: "h:loads", title: "Load Tests", group: "loads", count: loadTests.length });
+    const loadTests = loads.tests().filter((lt) => match(lt.name));
+    out.push({ kind: "header", key: "h:loads", title: t("testing.loadTests"), group: "loads", count: loadTests.length });
     if (loadTests.length === 0) {
-      out.push({ kind: "empty", key: "e:loads", text: q ? "No matching load tests." : "Send a scenario's or collection's requests with many virtual users at once." });
+      out.push({
+        kind: "empty",
+        key: "e:loads",
+        text: q
+          ? t("testing.noMatchingLoadTests")
+          : t("testing.sendAScenarioSOrCollection"),
+      });
     }
-    for (const t of loadTests) {
-      const last = loads.runs().find((r) => r.testId === t.id);
+    for (const lt of loadTests) {
+      const last = loads.runs().find((r) => r.testId === lt.id);
       const live = loads.live();
-      const text = live && live.testId === t.id && !live.savedResultId
-        ? `Running · ${live.snapshot?.rps ?? 0} req/s`
+      const text = live && live.testId === lt.id && !live.savedResultId
+        ? t("testing.runningRpsReqS", { rps: live.snapshot?.rps ?? 0 })
         : last
-          ? `${last.thresholdsOk ? "Passed" : "Failed"} · ${last.rps} req/s · p95 ${last.p95} ms`
-          : "Not run yet";
-      out.push({ kind: "load", key: `lt:${t.id}`, test: t, last: text });
+          ? `${last.thresholdsOk ? t("testing.passed") : t("testing.failed")} · ${last.rps} req/s · p95 ${last.p95} ms`
+          : t("testing.notRunYet");
+      out.push({ kind: "load", key: `lt:${lt.id}`, test: lt, last: text });
     }
-    out.push({ kind: "header", key: "h:data", title: "Data Files", group: "data", count: files.length });
+    out.push({ kind: "header", key: "h:data", title: t("testing.dataFiles"), group: "data", count: files.length });
     if (files.length === 0) {
-      out.push({ kind: "empty", key: "e:data", text: q ? "No matching data files." : "Import a CSV or JSON file to run iterations with its rows." });
+      out.push({
+        kind: "empty",
+        key: "e:data",
+        text: q
+          ? t("testing.noMatchingDataFiles")
+          : t("testing.importACsvOrJsonFile"),
+      });
     }
     for (const f of files) out.push({ kind: "data", key: `d:${f.id}`, file: f });
-    out.push({ kind: "header", key: "h:runs", title: "Recent Runs", group: "runs", count: runs.length });
+    out.push({ kind: "header", key: "h:runs", title: t("testing.recentRuns"), group: "runs", count: runs.length });
     if (runs.length === 0) {
-      out.push({ kind: "empty", key: "e:runs", text: q ? "No matching runs." : "Runs of collections, folders and scenarios appear here." });
+      out.push({
+        kind: "empty",
+        key: "e:runs",
+        text: q
+          ? t("testing.noMatchingRuns")
+          : t("testing.runsOfCollectionsFoldersAndScenarios"),
+      });
     }
     for (const r of runs) out.push({ kind: "run", key: `r:${r.id}`, report: r });
     return out;
@@ -101,11 +133,11 @@ export function TestingSidebar() {
 
   function newScenario(): void {
     ws.openPromptModal({
-      title: "New Scenario",
-      label: "Scenario Name",
+      title: t("testing.newScenario"),
+      label: t("testing.scenarioName"),
       initialValue: "",
-      placeholder: "e.g. Checkout flow",
-      submitLabel: "Create Scenario",
+      placeholder: t("testing.eGCheckoutFlow"),
+      submitLabel: t("testing.createScenario"),
       onSubmit: (name) => {
         const scenario = testing.createScenario(name);
         testing.openScenario(scenario.id);
@@ -228,10 +260,10 @@ export function TestingSidebar() {
                 >
                   <Text class="text-[10px] font-medium text-primary">
                     {header()?.group === "scenarios" || header()?.group === "schedules" || header()?.group === "loads"
-                      ? "+ New"
+                      ? t("common.new")
                       : header()?.group === "data"
-                        ? "Import"
-                        : "Clear"}
+                        ? t("topbar.import")
+                        : t("common.clear")}
                   </Text>
                 </Button>
               </View>
@@ -254,7 +286,9 @@ export function TestingSidebar() {
                   <View class="flex-col flex-1">
                     <Text class="text-xs text-sidebar-foreground" style={{ numberOfLines: 1 }}>{scn()?.scenario.name ?? ""}</Text>
                     <Text class="text-[10px] text-muted-foreground">
-                      {scn() ? `${countRequestSteps(scn()!.scenario.steps)} requests` : ""}
+                      {scn()
+                        ? t("testing.countRequests", { count: countRequestSteps(scn()!.scenario.steps) })
+                        : ""}
                     </Text>
                   </View>
                 </Button>
@@ -448,31 +482,31 @@ export function TestingSidebar() {
         <View testID="testing-action-menu" class="flex-col">
           <View class={menu()?.kind === "load" ? "flex-col" : "hidden"}>
             <Button testID="testing-action-open-load" onPress={() => menuAction("open")} class="rounded px-2.5 py-1.5 hover:bg-accent">
-              <Text class="text-xs text-popover-foreground">Open</Text>
+              <Text class="text-xs text-popover-foreground">{t("testing.open")}</Text>
             </Button>
             <Button testID="testing-action-duplicate-load" onPress={() => menuAction("duplicate")} class="rounded px-2.5 py-1.5 hover:bg-accent">
-              <Text class="text-xs text-popover-foreground">Duplicate</Text>
+              <Text class="text-xs text-popover-foreground">{t("common.duplicate")}</Text>
             </Button>
           </View>
           <View class={menu()?.kind === "schedule" ? "flex-col" : "hidden"}>
             <Button testID="testing-action-run-schedule" onPress={() => menuAction("run")} class="rounded px-2.5 py-1.5 hover:bg-accent">
-              <Text class="text-xs text-popover-foreground">Run Now</Text>
+              <Text class="text-xs text-popover-foreground">{t("testing.runNow")}</Text>
             </Button>
           </View>
           <View class={menu()?.kind === "scenario" ? "flex-col" : "hidden"}>
             <Button testID="testing-action-run" onPress={() => menuAction("run")} class="rounded px-2.5 py-1.5 hover:bg-accent">
-              <Text class="text-xs text-popover-foreground">Run</Text>
+              <Text class="text-xs text-popover-foreground">{t("testing.run")}</Text>
             </Button>
             <Button testID="testing-action-rename" onPress={() => menuAction("rename")} class="rounded px-2.5 py-1.5 hover:bg-accent">
-              <Text class="text-xs text-popover-foreground">Rename</Text>
+              <Text class="text-xs text-popover-foreground">{t("common.rename")}</Text>
             </Button>
             <Button testID="testing-action-duplicate" onPress={() => menuAction("duplicate")} class="rounded px-2.5 py-1.5 hover:bg-accent">
-              <Text class="text-xs text-popover-foreground">Duplicate</Text>
+              <Text class="text-xs text-popover-foreground">{t("common.duplicate")}</Text>
             </Button>
           </View>
           <View class="h-px bg-border my-1" />
           <Button testID="testing-action-delete" onPress={() => menuAction("delete")} class="rounded px-2.5 py-1.5 hover:bg-destructive/20">
-            <Text class="text-xs text-rose-400 font-medium">Delete</Text>
+            <Text class="text-xs text-rose-400 font-medium">{t("common.delete")}</Text>
           </Button>
         </View>
       </Overlay>

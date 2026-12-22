@@ -8,6 +8,7 @@
 
 import { computed, List, Text, View } from "nsh";
 import { formatDuration, formatScriptSourceLabel } from "../engine";
+import { useI18n } from "../i18n";
 import type { ScriptErrorEntry, TestAssertionResult } from "../types/models";
 import { AppButton } from "./ui";
 
@@ -54,6 +55,7 @@ function outcomeTextClass(result: TestAssertionResult): string {
 }
 
 export function TestResultsPanel(props: TestResultsPanelProps) {
+  const { t } = useI18n();
   const prefix = () => props.testIDPrefix ?? "res";
   const results = computed(() => props.testResults);
   const errors = computed(() => props.scriptErrors);
@@ -69,8 +71,8 @@ export function TestResultsPanel(props: TestResultsPanelProps) {
             class="text-xs font-semibold text-foreground"
           >
             {results().length === 0
-              ? "No assertions run"
-              : `${counts().passed}/${results().length} passed`}
+              ? t("testResults.noAssertionsRun")
+              : t("testResults.v0CountPassed", { v0: counts().passed, count: results().length })}
           </Text>
           <Text
             class={
@@ -79,7 +81,7 @@ export function TestResultsPanel(props: TestResultsPanelProps) {
                 : "hidden"
             }
           >
-            {`${counts().failed} failed`}
+            {t("testResults.v0Failed", { v0: counts().failed })}
           </Text>
           <Text
             testID={`${prefix()}-tests-skipped`}
@@ -89,7 +91,7 @@ export function TestResultsPanel(props: TestResultsPanelProps) {
                 : "hidden"
             }
           >
-            {`${counts().skipped} skipped`}
+            {t("testResults.v0Skipped", { v0: counts().skipped })}
           </Text>
           <Text
             class={
@@ -98,13 +100,13 @@ export function TestResultsPanel(props: TestResultsPanelProps) {
                 : "hidden"
             }
           >
-            {`${errors().length} script error${errors().length === 1 ? "" : "s"}`}
+            {t(errors().length === 1 ? "testResults.scriptErrorOne" : "testResults.scriptErrorMany", { count: errors().length })}
           </Text>
         </View>
         <View class={props.onOpenConsole ? "" : "hidden"}>
           <AppButton
             testID={`${prefix()}-tests-open-console-btn`}
-            label="Open Console"
+            label={t("response.openConsole")}
             variant="ghost"
             size="xs"
             onPress={() => props.onOpenConsole?.()}
@@ -122,7 +124,7 @@ export function TestResultsPanel(props: TestResultsPanelProps) {
         }
       >
         <Text class="text-[10px] font-bold uppercase text-rose-400">
-          Script Errors
+          {t("testResults.scriptErrors")}
         </Text>
         <List
           bounces={false}
@@ -154,10 +156,10 @@ export function TestResultsPanel(props: TestResultsPanelProps) {
         }
       >
         <Text class="text-xs font-semibold text-foreground">
-          No test results yet
+          {t("testResults.noTestResultsYet")}
         </Text>
         <Text class="text-[11px] text-muted-foreground text-center">
-          Add pm.test() assertions in the request, folder, or collection Scripts tab.
+          {t("testResults.addPmTestAssertionsInThe")}
         </Text>
       </View>
 

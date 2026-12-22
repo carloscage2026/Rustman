@@ -21,6 +21,7 @@ import {
   formatDuration,
 } from "../engine";
 import type { BodySearchResult, StructuredDocument } from "../engine";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type { WsMessageDirection, WsMessageEntry } from "../types/models";
 import { StructuredBodyList } from "./StructuredBodyViewer";
@@ -95,7 +96,21 @@ function messagePreview(msg: WsMessageEntry): string {
 
 export function WebSocketMessagesViewer() {
   const ws = useWorkspace();
+  const { t } = useI18n();
   const filter = signal<MessageFilter>("all");
+
+  const filterLabel = (id: MessageFilter): string => {
+    switch (id) {
+      case "all":
+        return t("console.all");
+      case "sent":
+        return t("wsMessages.sent");
+      case "received":
+        return t("wsMessages.received");
+      case "system":
+        return t("wsMessages.system");
+    }
+  };
   const search = signal("");
   const selectedMessageId = signal<string | null>(null);
   const textInspectMode = signal<TextInspectMode>("pretty");
@@ -215,7 +230,7 @@ export function WebSocketMessagesViewer() {
     const st = runtime().status;
     if (st === "connected") {
       return {
-        label: "Connected",
+        label: t("wsMessages.connected"),
         bg: "bg-emerald-500/15 border-emerald-500/40",
         dot: "bg-emerald-400",
         text: "text-emerald-400",
@@ -223,7 +238,7 @@ export function WebSocketMessagesViewer() {
     }
     if (st === "connecting") {
       return {
-        label: "Connecting…",
+        label: t("wsMessages.connecting"),
         bg: "bg-amber-500/15 border-amber-500/40",
         dot: "bg-amber-400",
         text: "text-amber-400",
@@ -231,14 +246,14 @@ export function WebSocketMessagesViewer() {
     }
     if (st === "closing") {
       return {
-        label: "Closing…",
+        label: t("wsMessages.closing"),
         bg: "bg-amber-500/15 border-amber-500/40",
         dot: "bg-amber-400",
         text: "text-amber-400",
       };
     }
     return {
-      label: "Disconnected",
+      label: t("wsMessages.disconnected"),
       bg: "bg-muted/60 border-border",
       dot: "bg-muted-foreground/50",
       text: "text-muted-foreground",
@@ -285,7 +300,7 @@ export function WebSocketMessagesViewer() {
       <View class="flex-row items-center justify-between border-b border-border pb-2 gap-2">
         <View class="flex-row items-center gap-2">
           <Text class="text-xs font-semibold text-muted-foreground uppercase">
-            Messages
+            {t("wsMessages.messages")}
           </Text>
 
           <View
@@ -369,7 +384,7 @@ export function WebSocketMessagesViewer() {
                     : "text-muted-foreground"
                 }`}
               >
-                {opt.label}
+                {filterLabel(opt.id)}
               </Text>
             </Button>
           ))}
@@ -379,7 +394,7 @@ export function WebSocketMessagesViewer() {
           <Input
             testID="ws-msg-search-input"
             value={search()}
-            placeholder="Search messages…"
+            placeholder={t("wsMessages.searchMessages")}
             autoCapitalize="none"
             autoCorrect={false}
             onChange={({ value }) => search.set(value)}
@@ -387,7 +402,7 @@ export function WebSocketMessagesViewer() {
           />
           <Button
             testID="ws-msg-search-clear"
-            accessibilityLabel="Clear message search"
+            accessibilityLabel={t("wsMessages.clearMessageSearch")}
             onPress={() => search.set("")}
             class={
               search().length > 0
@@ -399,7 +414,7 @@ export function WebSocketMessagesViewer() {
           </Button>
           <AppButton
             testID="ws-msg-wordwrap-btn"
-            label={ws.responseWordWrap() ? "Wrap: On" : "Wrap: Off"}
+            label={ws.responseWordWrap() ? t("wsMessages.wrapOn") : t("wsMessages.wrapOff")}
             variant="ghost"
             size="xs"
             selected={ws.responseWordWrap()}
@@ -407,7 +422,7 @@ export function WebSocketMessagesViewer() {
           />
           <AppButton
             testID="ws-msg-clear-btn"
-            label="Clear"
+            label={t("common.clear")}
             variant="danger"
             size="xs"
             disabled={runtime().messages.length === 0}
@@ -446,13 +461,13 @@ export function WebSocketMessagesViewer() {
         >
           <Text class="text-xs font-semibold text-foreground">
             {runtime().messages.length === 0
-              ? "No WebSocket messages yet"
-              : "No messages match the current filter"}
+              ? t("wsMessages.noWebsocketMessagesYet")
+              : t("wsMessages.noMessagesMatchTheCurrentFilter")}
           </Text>
           <Text class="text-[11px] text-muted-foreground text-center">
             {runtime().messages.length === 0
-              ? "Enter a ws:// or wss:// URL above and click Connect (or press Cmd+Enter)."
-              : "Try clearing the search query or switching to All."}
+              ? t("wsMessages.enterAWsOrWssUrl")
+              : t("wsMessages.tryClearingTheSearchQueryOr")}
           </Text>
         </View>
 
@@ -580,10 +595,10 @@ export function WebSocketMessagesViewer() {
             <View class="flex-row items-center gap-2">
               <Text class="text-[11px] font-semibold text-foreground uppercase">
                 {selectedMessage()?.direction === "sent"
-                  ? "Sent Frame"
+                  ? t("wsMessages.sentFrame")
                   : selectedMessage()?.direction === "received"
-                    ? "Received Frame"
-                    : "System Event"}
+                    ? t("wsMessages.receivedFrame")
+                    : t("wsMessages.systemEvent")}
               </Text>
               <Text class="font-mono text-[10px] text-muted-foreground">
                 {selectedMessage()
@@ -690,7 +705,7 @@ export function WebSocketMessagesViewer() {
             <View class="flex-row items-center gap-1.5">
               <AppButton
                 testID="ws-inspector-copy-btn"
-                label="Copy"
+                label={t("common.copy")}
                 variant="secondary"
                 size="xs"
                 onPress={() => void handleCopySelected()}

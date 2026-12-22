@@ -19,6 +19,7 @@ import {
   serializeCookiesToHeader,
   upsertCookieRows,
 } from "../engine";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type {
   ApiKeyLocation,
@@ -62,6 +63,7 @@ const CLOSE_CODE_PRESETS: ReadonlyArray<{ label: string; code: number }> = [
 
 export function WebSocketBuilder() {
   const ws = useWorkspace();
+  const { t } = useI18n();
   const messageJsonError = signal("");
   const rawCookieInput = signal("");
 
@@ -97,10 +99,10 @@ export function WebSocketBuilder() {
   const isClosing = computed(() => runtime().status === "closing");
 
   const connectButtonLabel = computed(() => {
-    if (isConnecting()) return "Cancel";
-    if (isClosing()) return "Closing…";
-    if (isConnected()) return "Disconnect";
-    return "Connect";
+    if (isConnecting()) return t("common.cancel");
+    if (isClosing()) return t("ws.closing");
+    if (isConnected()) return t("ws.disconnect");
+    return t("ws.connect");
   });
 
   const connectButtonVariant = computed(() => {
@@ -195,7 +197,7 @@ export function WebSocketBuilder() {
       case "base64":
         return "SGVsbG8gV2ViU29ja2V0";
       default:
-        return "Type a message to send over WebSocket…";
+        return t("ws.typeAMessageToSendOver");
     }
   });
 
@@ -308,7 +310,7 @@ export function WebSocketBuilder() {
         />
         <AppButton
           testID="ws-save-btn"
-          label="Save"
+          label={t("common.save")}
           variant="secondary"
           size="md"
           onPress={() => ws.saveActiveTab()}
@@ -340,8 +342,8 @@ export function WebSocketBuilder() {
             }`}
           >
             {unresolvedUrlVars().length > 0
-              ? `Unresolved: ${unresolvedUrlVars().join(", ")}`
-              : "Resolved"}
+              ? t("request.unresolvedVars", { vars: unresolvedUrlVars().join(", ") })
+              : t("request.resolved")}
           </Text>
         </View>
         <Text
@@ -356,7 +358,7 @@ export function WebSocketBuilder() {
       <View class="flex-row items-center justify-between border-b border-border gap-2">
         <Tabs
           orientation="horizontal"
-          accessibilityLabel="WebSocket sections"
+          accessibilityLabel={t("ws.websocketSections")}
           class="flex-row items-center gap-4"
         >
           <Tab
@@ -372,7 +374,7 @@ export function WebSocketBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Message
+              {t("ws.message")}
             </Text>
             <View class="rounded-full bg-teal-500/15 px-1.5 py-0.5">
               <Text class="text-[10px] font-mono font-semibold text-teal-400 uppercase">
@@ -394,7 +396,7 @@ export function WebSocketBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Params
+              {t("request.params")}
             </Text>
             <View
               testID="ws-tab-params-badge"
@@ -423,7 +425,7 @@ export function WebSocketBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Auth
+              {t("request.auth")}
             </Text>
             <View
               testID="ws-tab-auth-badge"
@@ -452,7 +454,7 @@ export function WebSocketBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Headers
+              {t("request.headers")}
             </Text>
             <View
               testID="ws-tab-headers-badge"
@@ -510,7 +512,7 @@ export function WebSocketBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Settings
+              {t("topbar.settings")}
             </Text>
             <Text
               class={
@@ -527,7 +529,7 @@ export function WebSocketBuilder() {
         <Input
           testID="ws-name-input"
           value={draft().name}
-          placeholder="Untitled WebSocket"
+          placeholder={t("tab.untitledWebSocket")}
           onChange={({ value }) =>
             ws.updateActiveDraft((d) => ({ ...d, name: value }))
           }
@@ -583,14 +585,14 @@ export function WebSocketBuilder() {
               >
                 <AppButton
                   testID="ws-json-beautify-btn"
-                  label="Beautify"
+                  label={t("request.beautify")}
                   variant="ghost"
                   size="xs"
                   onPress={handleBeautifyJson}
                 />
                 <AppButton
                   testID="ws-json-minify-btn"
-                  label="Minify"
+                  label={t("request.minify")}
                   variant="ghost"
                   size="xs"
                   onPress={handleMinifyJson}
@@ -606,11 +608,11 @@ export function WebSocketBuilder() {
                     : "hidden"
                 }
               >
-                {`Unresolved: ${unresolvedMessageVars().join(", ")}`}
+                {t("request.unresolvedVars", { vars: unresolvedMessageVars().join(", ") })}
               </Text>
               <AppButton
                 testID="ws-clear-draft-btn"
-                label="Clear"
+                label={t("common.clear")}
                 variant="ghost"
                 size="xs"
                 disabled={wsCfg().messageDraft.length === 0}
@@ -621,7 +623,7 @@ export function WebSocketBuilder() {
               />
               <AppButton
                 testID="ws-send-msg-btn"
-                label="Send"
+                label={t("request.send")}
                 variant="primary"
                 size="xs"
                 disabled={!isConnected()}
@@ -660,13 +662,15 @@ export function WebSocketBuilder() {
           <View class="flex-row items-center justify-between">
             <Text class="text-[10px] text-muted-foreground">
               {wsCfg().messageFormat === "hex"
-                ? "Hex bytes separated by spaces (e.g. 48 65 6c 6c 6f). Sent as a binary frame."
+                ? t("ws.hexBytesSeparatedBySpacesE")
                 : wsCfg().messageFormat === "base64"
-                  ? "Base64-encoded bytes. Sent as a binary frame."
-                  : "Supports {{variable}} interpolation on send. Press Cmd+Enter to send when connected."}
+                  ? t("ws.bytesSentAsABinaryFrame")
+                  : t("ws.supportsVariableInterpolationOnSendPress")}
             </Text>
             <Text class="text-[10px] font-mono text-muted-foreground">
-              {isConnected() ? "Connected · Ready to send" : "Connect to send"}
+              {isConnected()
+                ? t("ws.connectedReadyToSend")
+                : t("ws.connectToSend")}
             </Text>
           </View>
         </Visible>
@@ -676,11 +680,11 @@ export function WebSocketBuilder() {
           <KeyValueTable
             rows={draft().params}
             onChange={(rows) => ws.setActiveParams(rows)}
-            keyPlaceholder="Parameter"
-            valuePlaceholder="Value"
-            addLabel="+ Add Param"
+            keyPlaceholder={t("request.parameter")}
+            valuePlaceholder={t("common.value")}
+            addLabel={t("request.addParam")}
             testIDPrefix="ws-params"
-            emptyHint="Query parameters sync automatically with the WebSocket URL bar above."
+            emptyHint={t("ws.queryParametersSyncAutomaticallyWithThe")}
           />
         </Visible>
 
@@ -813,10 +817,10 @@ export function WebSocketBuilder() {
                 <View class="flex-row items-center justify-between gap-4">
                   <View class="flex-col flex-1 gap-0.5">
                     <Text class="text-xs font-semibold text-foreground">
-                      Handshake Timeout (ms)
+                      {t("ws.handshakeTimeoutMs")}
                     </Text>
                     <Text class="text-[11px] text-muted-foreground">
-                      Cancel the connection attempt if handshake does not finish in time. Set 0 to disable.
+                      {t("ws.cancelTheConnectionAttemptIfHandshake")}
                     </Text>
                   </View>
                   <Input
@@ -880,10 +884,10 @@ export function WebSocketBuilder() {
                 <View class="flex-row items-center justify-between gap-4">
                   <View class="flex-col flex-1 gap-0.5">
                     <Text class="text-xs font-semibold text-foreground">
-                      Disconnect Close Code
+                      {t("ws.disconnectCloseCode")}
                     </Text>
                     <Text class="text-[11px] text-muted-foreground">
-                      RFC 6455 close code sent on manual disconnect (1000 or 3000–4999).
+                      {t("ws.rfc6455CloseCodeSentOn")}
                     </Text>
                   </View>
                   <Input

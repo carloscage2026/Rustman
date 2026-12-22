@@ -26,6 +26,7 @@ import type {
   VariableWriteScope,
 } from "../types/models";
 import { createAssertionRule, createExtractorRule } from "../types/models";
+import { useI18n } from "../i18n";
 import { AppButton, DropdownMenu } from "./ui";
 
 const SOURCE_OPTIONS = ASSERTION_SOURCES.map((s) => ({ value: s.value, label: s.label }));
@@ -57,6 +58,7 @@ export function AssertionsEditor(props: {
   onExtractorsChange: (rules: ExtractorRule[]) => void;
   testIDPrefix?: string;
 }) {
+  const { t } = useI18n();
   const prefix = () => props.testIDPrefix ?? "checks";
 
   function updateAssertion(id: string, patch: Partial<AssertionRule>): void {
@@ -72,14 +74,16 @@ export function AssertionsEditor(props: {
       {/* Assertions */}
       <View class="flex-col flex-1 gap-1.5">
         <View class="flex-row items-center justify-between">
-          <Text class="text-[11px] font-semibold uppercase text-muted-foreground">Assertions</Text>
+          <Text class="text-[11px] font-semibold uppercase text-muted-foreground">
+            {t("request.assertions")}
+          </Text>
           <Text class="text-[10px] text-muted-foreground">
-            Checked after the response arrives, before post-response scripts. Values may use {"{{variables}}"}.
+            {t("assertions.checkedAfterTheResponseArrivesBefore")}
           </Text>
         </View>
         <View class={props.assertions.length === 0 ? "py-2 px-1" : "hidden"}>
           <Text class="text-xs text-muted-foreground">
-            No assertions. Add one to check the status, a header, a JSON value or the schema without writing a script.
+            {t("assertions.noAssertionsAddOneToCheck")}
           </Text>
         </View>
         <List
@@ -136,7 +140,7 @@ export function AssertionsEditor(props: {
                         ? "string, number, integer, boolean, object, array, null"
                         : rule().op === "in"
                           ? "200, 201, 204"
-                          : "Expected value"
+                          : t("assertions.expectedValue")
                   }
                   autoCapitalize="none"
                   autoCorrect={false}
@@ -159,7 +163,7 @@ export function AssertionsEditor(props: {
         <View class="flex-row items-center">
           <AppButton
             testID={`${prefix()}-assert-add`}
-            label="+ Add Assertion"
+            label={t("assertions.addAssertion")}
             variant="secondary"
             size="xs"
             onPress={() => props.onAssertionsChange([...props.assertions, createAssertionRule()])}
@@ -170,14 +174,16 @@ export function AssertionsEditor(props: {
       {/* Extractors */}
       <View class="flex-col flex-1 gap-1.5 border-t border-border pt-2">
         <View class="flex-row items-center justify-between">
-          <Text class="text-[11px] font-semibold uppercase text-muted-foreground">Extract Variables</Text>
+          <Text class="text-[11px] font-semibold uppercase text-muted-foreground">
+            {t("assertions.extractVariables")}
+          </Text>
           <Text class="text-[10px] text-muted-foreground">
-            Run before the assertions; the next requests of a run read them too.
+            {t("assertions.runBeforeTheAssertionsTheNext")}
           </Text>
         </View>
         <View class={props.extractors.length === 0 ? "py-2 px-1" : "hidden"}>
           <Text class="text-xs text-muted-foreground">
-            No extractors. Save a token, an id or a header from the response into a variable.
+            {t("assertions.noExtractorsSaveATokenAn")}
           </Text>
         </View>
         <List
@@ -237,7 +243,7 @@ export function AssertionsEditor(props: {
               <Input
                 testID={`${prefix()}-extract-default-${index()}`}
                 value={rule().defaultValue ?? ""}
-                placeholder="Default"
+                placeholder={t("assertions.default")}
                 autoCapitalize="none"
                 autoCorrect={false}
                 onChange={({ value }) =>
@@ -259,7 +265,7 @@ export function AssertionsEditor(props: {
         <View class="flex-row items-center">
           <AppButton
             testID={`${prefix()}-extract-add`}
-            label="+ Add Extractor"
+            label={t("assertions.addExtractor")}
             variant="secondary"
             size="xs"
             onPress={() => props.onExtractorsChange([...props.extractors, createExtractorRule()])}

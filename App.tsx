@@ -25,6 +25,7 @@ import { AppButton, ToastBanner, Visible } from "./src/components/ui";
 import { setupSingleInstanceLifecycle } from "./src/desktop/singleInstance";
 import { setupSystemTray } from "./src/desktop/tray";
 import { createOAuthStore, OAuthContext } from "./src/auth";
+import { createI18nStore, I18nContext, useI18n } from "./src/i18n";
 import { TokenManager } from "./src/components/TokenManager";
 import { createNetworkStore, NetworkContext } from "./src/net";
 import { createWorkspaceStore } from "./src/state/workspace";
@@ -49,6 +50,7 @@ import { isWebSocketDraft } from "./src/types/models";
 import { createUpdaterStore, UpdaterContext } from "./src/updater";
 
 function WorkspaceShell() {
+  const i18n = createI18nStore();
   const repository = createDefaultWorkspaceRepository();
   const ws = createWorkspaceStore(repository, {
     resolveFetch: () => network.fetchImpl(),
@@ -142,7 +144,7 @@ function WorkspaceShell() {
             while (Date.now() < hard && loads.running()) await new Promise((resolve) => setTimeout(resolve, 100));
           }
           scheduler.stop();
-          await Promise.all([ws.flushPersistence(), testing.flush(), network.flush()]);
+          await Promise.all([ws.flushPersistence(), testing.flush(), network.flush(), i18n.flush()]);
         } finally {
           Application.quit();
         }
@@ -160,14 +162,30 @@ function WorkspaceShell() {
 
   // Register system tray icon (shares assets/icon.png with app icon & TopBar)
   setupSystemTray({
+    t: i18n.t,
     onNewTab: () => ws.newTab(),
     scheduleSummary: () => {
       const on = scheduler.schedules().filter((s) => s.enabled).length;
       if (on === 0) return { label: null, paused: scheduler.prefs().paused };
       const next = scheduler.nextUp();
       const label = scheduler.prefs().paused
-        ? `${on} schedule${on === 1 ? "" : "s"} · paused`
-        : `${on} schedule${on === 1 ? "" : "s"}${next ? ` · next ${formatLocalTime(next.at).slice(11)}` : ""}`;
+        ? i18n.t(
+            on === 1
+              ? "tray.scheduleSummaryPausedOne"
+              : "tray.scheduleSummaryPausedMany",
+            { count: on },
+          )
+        : i18n.t(
+            on === 1
+              ? "tray.scheduleSummaryActiveOne"
+              : "tray.scheduleSummaryActiveMany",
+            {
+              count: on,
+              next: next
+                ? i18n.t("tray.scheduleNext", { time: formatLocalTime(next.at).slice(11) })
+                : "",
+            },
+          );
       return { label, paused: scheduler.prefs().paused };
     },
     onTogglePauseSchedules: () => scheduler.setPaused(!scheduler.prefs().paused),
@@ -208,13 +226,19 @@ function WorkspaceShell() {
       "mod+alt+c": () => {
         ws.toggleConsole();
       },
+      "mod+b": () => {
+        ws.toggleSidebarCollapsed();
+      },
     },
     { when: "always" },
   );
 
   const isWsTab = () => isWebSocketDraft(ws.activeTab().draft);
+  let dragStartX = 0;
+  let dragStartWidth = 260;
 
   return (
+    <I18nContext.Provider value={i18n}>
     <UpdaterContext.Provider value={updater}>
       <NetworkContext.Provider value={network}>
       <OAuthContext.Provider value={oauth}>
@@ -228,130 +252,162 @@ function WorkspaceShell() {
       >
         <TopBar />
 
-        <View class="flex-1">
-          <ResizablePanelGroup
-            axis="horizontal"
-            handleClass="bg-border hover:bg-primary/60"
-            class="flex-1"
+        <View class="flex-1 relative">
+          {/*
+            macOS 13.7.8 safety (see commit 8cd2f77):
+            Never hide or shrink <Sidebar /> to 0px or put it in a collapsible
+            ResizablePanel — tearing down its <List> cells or resize handle
+            calls macOS-14-only -[NSView displayLinkWithTarget:selector:] and
+            aborts the host on macOS 13. Instead, keep <Sidebar /> laid out at
+            its width and expand the opaque main pane to left: 0 to cover it.
+          */}
+          <View
+            testID="sidebar-container"
+            accessibilityElementsHidden={ws.sidebarCollapsed()}
+            style={{ width: ws.sidebarWidth() }}
+            class="absolute top-0 bottom-0 left-0 flex-col"
           >
-            <ResizablePanel size={260} minSize={200} maxSize={440} fixed>
-              <Sidebar />
-            </ResizablePanel>
+            <Sidebar />
+          </View>
 
-            <ResizablePanel minSize={480}>
-              <View class="flex-col flex-1 bg-background">
-                <TabBar />
-                <View class="flex-col flex-1 relative">
-                  {/*
-                    The request pane is never hidden or collapsed; the other
-                    views cover it. Hidden (or too small), its
-                    ResizablePanelGroup deletes the handle between its panels,
-                    and NSH frees deleted views on a display link made with
-                    -displayLinkWithTarget:selector:, which macOS 13 lacks:
-                    the host aborts.
-                  */}
-                  <View
-                    testID="workspace-request-pane"
-                    accessibilityElementsHidden={ws.mainView().kind !== "request"}
-                    class="flex-col flex-1"
-                  >
-                    <ResizablePanelGroup
-                      axis="vertical"
-                      handleClass="bg-border hover:bg-primary/60"
-                      class="flex-1"
-                    >
-                      <ResizablePanel size={340} minSize={200}>
-                        <Visible when={!isWsTab()} class="flex-col flex-1">
-                          <RequestBuilder />
-                        </Visible>
-                        <Visible when={isWsTab()} class="flex-col flex-1">
-                          <WebSocketBuilder />
-                        </Visible>
-                      </ResizablePanel>
-                      <ResizablePanel minSize={180}>
-                        <Visible when={!isWsTab()} class="flex-col flex-1">
-                          <ResponseViewer />
-                        </Visible>
-                        <Visible when={isWsTab()} class="flex-col flex-1">
-                          <WebSocketMessagesViewer />
-                        </Visible>
-                      </ResizablePanel>
-                    </ResizablePanelGroup>
-                  </View>
-                  <Visible
-                    when={ws.mainView().kind === "scope"}
-                    testID="workspace-scope-inspector-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <ScopeInspector />
-                  </Visible>
-                  <Visible
-                    when={ws.mainView().kind === "cookies"}
-                    testID="workspace-cookies-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <CookieManager />
-                  </Visible>
-                  <Visible
-                    when={ws.mainView().kind === "settings"}
-                    testID="workspace-settings-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <SettingsPanel />
-                  </Visible>
-                  <Visible
-                    when={ws.mainView().kind === "tokens"}
-                    testID="workspace-tokens-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <TokenManager />
-                  </Visible>
-                  <Visible
-                    when={ws.mainView().kind === "runner"}
-                    testID="workspace-runner-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <RunnerView />
-                  </Visible>
-                  <Visible
-                    when={ws.mainView().kind === "scenario"}
-                    testID="workspace-scenario-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <ScenarioEditor />
-                  </Visible>
-                  <Visible
-                    when={ws.mainView().kind === "schedule"}
-                    testID="workspace-schedule-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <ScheduleEditor />
-                  </Visible>
-                  <Visible
-                    when={ws.mainView().kind === "loadtest"}
-                    testID="workspace-loadtest-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <LoadTestEditor />
-                  </Visible>
-                  <Visible
-                    when={ws.mainView().kind === "loadrun"}
-                    testID="workspace-loadrun-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <LoadRunView />
-                  </Visible>
-                  <Visible
-                    when={ws.mainView().kind === "report"}
-                    testID="workspace-report-pane"
-                    class="absolute inset-0 flex-col bg-background"
-                  >
-                    <ReportView />
-                  </Visible>
-                </View>
+          <View
+            testID="workspace-main-pane"
+            style={{ left: ws.sidebarCollapsed() ? 0 : ws.sidebarWidth() }}
+            class="absolute top-0 bottom-0 right-0 flex-col bg-background"
+          >
+            <TabBar />
+            <View class="flex-col flex-1 relative">
+              {/*
+                The request pane is never hidden or collapsed; the other
+                views cover it. Hidden (or too small), its
+                ResizablePanelGroup deletes the handle between its panels,
+                and NSH frees deleted views on a display link made with
+                -displayLinkWithTarget:selector:, which macOS 13 lacks:
+                the host aborts.
+              */}
+              <View
+                testID="workspace-request-pane"
+                accessibilityElementsHidden={ws.mainView().kind !== "request"}
+                class="flex-col flex-1"
+              >
+                <ResizablePanelGroup
+                  axis="vertical"
+                  handleClass="bg-border hover:bg-primary/60"
+                  class="flex-1"
+                >
+                  <ResizablePanel size={340} minSize={200}>
+                    <Visible when={!isWsTab()} class="flex-col flex-1">
+                      <RequestBuilder />
+                    </Visible>
+                    <Visible when={isWsTab()} class="flex-col flex-1">
+                      <WebSocketBuilder />
+                    </Visible>
+                  </ResizablePanel>
+                  <ResizablePanel minSize={180}>
+                    <Visible when={!isWsTab()} class="flex-col flex-1">
+                      <ResponseViewer />
+                    </Visible>
+                    <Visible when={isWsTab()} class="flex-col flex-1">
+                      <WebSocketMessagesViewer />
+                    </Visible>
+                  </ResizablePanel>
+                </ResizablePanelGroup>
               </View>
-            </ResizablePanel>
-          </ResizablePanelGroup>
+              <Visible
+                when={ws.mainView().kind === "scope"}
+                testID="workspace-scope-inspector-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <ScopeInspector />
+              </Visible>
+              <Visible
+                when={ws.mainView().kind === "cookies"}
+                testID="workspace-cookies-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <CookieManager />
+              </Visible>
+              <Visible
+                when={ws.mainView().kind === "settings"}
+                testID="workspace-settings-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <SettingsPanel />
+              </Visible>
+              <Visible
+                when={ws.mainView().kind === "tokens"}
+                testID="workspace-tokens-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <TokenManager />
+              </Visible>
+              <Visible
+                when={ws.mainView().kind === "runner"}
+                testID="workspace-runner-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <RunnerView />
+              </Visible>
+              <Visible
+                when={ws.mainView().kind === "scenario"}
+                testID="workspace-scenario-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <ScenarioEditor />
+              </Visible>
+              <Visible
+                when={ws.mainView().kind === "schedule"}
+                testID="workspace-schedule-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <ScheduleEditor />
+              </Visible>
+              <Visible
+                when={ws.mainView().kind === "loadtest"}
+                testID="workspace-loadtest-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <LoadTestEditor />
+              </Visible>
+              <Visible
+                when={ws.mainView().kind === "loadrun"}
+                testID="workspace-loadrun-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <LoadRunView />
+              </Visible>
+              <Visible
+                when={ws.mainView().kind === "report"}
+                testID="workspace-report-pane"
+                class="absolute inset-0 flex-col bg-background"
+              >
+                <ReportView />
+              </Visible>
+            </View>
+          </View>
+
+          {/* Drag-resize handle on the sidebar border (always mounted for macOS 13 safety) */}
+          <View
+            testID="sidebar-resize-handle"
+            style={{
+              left: ws.sidebarCollapsed() ? -8 : ws.sidebarWidth() - 2,
+              width: 5,
+              cursor: "col-resize",
+              pointerEvents: ws.sidebarCollapsed() ? "none" : "auto",
+              opacity: ws.sidebarCollapsed() ? 0 : 1,
+            }}
+            onStartShouldSetResponder={() => !ws.sidebarCollapsed()}
+            onResponderGrant={(e) => {
+              dragStartX = e.pageX;
+              dragStartWidth = ws.sidebarWidth();
+              return true;
+            }}
+            onResponderMove={(e) => {
+              const delta = e.pageX - dragStartX;
+              ws.setSidebarWidth(dragStartWidth + delta);
+            }}
+            class="absolute top-0 bottom-0 hover:bg-primary/50"
+          />
         </View>
 
         {/* Collapsible Postman-style Console Drawer (persistent view for macOS 13 safety) */}
@@ -377,23 +433,29 @@ function WorkspaceShell() {
       </OAuthContext.Provider>
       </NetworkContext.Provider>
     </UpdaterContext.Provider>
+    </I18nContext.Provider>
+  );
+}
+
+function ErrorFallbackView(props: { error: unknown; reset: () => void }) {
+  const { t } = useI18n();
+  return (
+    <View class="flex-1 items-center justify-center bg-background p-6 gap-3">
+      <Text class="text-base font-bold text-rose-400">
+        {t("common.unexpectedError")}
+      </Text>
+      <Text class="text-xs font-mono text-muted-foreground">
+        {props.error instanceof Error ? props.error.message : String(props.error)}
+      </Text>
+      <AppButton label={t("common.reloadWorkspace")} variant="primary" onPress={props.reset} />
+    </View>
   );
 }
 
 export function App() {
   return (
     <ErrorBoundary
-      fallback={(error, reset) => (
-        <View class="flex-1 items-center justify-center bg-background p-6 gap-3">
-          <Text class="text-base font-bold text-rose-400">
-            Rustman encountered an unexpected error
-          </Text>
-          <Text class="text-xs font-mono text-muted-foreground">
-            {error instanceof Error ? error.message : String(error)}
-          </Text>
-          <AppButton label="Reload Workspace" variant="primary" onPress={reset} />
-        </View>
-      )}
+      fallback={(error, reset) => <ErrorFallbackView error={error} reset={reset} />}
     >
       <WorkspaceShell />
     </ErrorBoundary>

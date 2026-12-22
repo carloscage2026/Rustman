@@ -17,7 +17,9 @@
 import { colorScheme, Image, Overlay, platform, setColorScheme, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { Button } from "nsh/base";
+import { Menu } from "nsh/desktop";
 import appIcon from "../../assets/icon.png";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type { EnvVariable } from "../types/models";
 import { isWebSocketDraft } from "../types/models";
@@ -48,11 +50,13 @@ function sanitizeSlug(raw: string): string {
 export function TopBar() {
   const ws = useWorkspace();
   const updater = useUpdater();
+  const i18n = useI18n();
+  const { t } = i18n;
   const previewOpen = signal(false);
   const previewTriggerRef = signal<ViewRef | null>(null);
 
   const envOptions = () => [
-    { value: NO_ENV_VALUE, label: "No Environment", labelClass: "text-muted-foreground" },
+    { value: NO_ENV_VALUE, label: t("topbar.noEnvironment"), labelClass: "text-muted-foreground" },
     ...ws.environments().map((e) => ({
       value: e.id,
       label: e.name,
@@ -71,13 +75,13 @@ export function TopBar() {
 
   function handleExportCurl() {
     if (isWebSocketDraft(ws.activeTab().draft)) {
-      ws.showToast("cURL export is only supported for HTTP requests", "info");
+      ws.showToast(t("topbar.curlWsUnsupported"), "info");
       return;
     }
     const curl = ws.exportActiveRequestAsCurl();
     const tabName = ws.activeTab().draft.name || "request";
     ws.openExportModal({
-      title: "Export Request as cURL",
+      title: t("topbar.exportCurlTitle"),
       format: "curl",
       content: curl,
       suggestedFilename: `${sanitizeSlug(tabName)}.sh`,
@@ -86,6 +90,7 @@ export function TopBar() {
 
   function handleManageEnvironments() {
     previewOpen.set(false);
+    ws.setSidebarCollapsed(false);
     ws.setSidebarSection("environments");
   }
 
@@ -94,8 +99,37 @@ export function TopBar() {
       testID="top-bar"
       class="flex-row items-center justify-between h-11 px-3 border-b border-border bg-sidebar"
     >
-      {/* Left: Brand & Import/Export actions */}
-      <View class="flex-row items-center gap-2.5">
+      {/* Left: Sidebar Toggle, Brand & Import/Export actions */}
+      <View class="flex-row items-center gap-2">
+        <Button
+          testID="topbar-sidebar-toggle-btn"
+          accessibilityLabel={
+            ws.sidebarCollapsed()
+              ? t("topbar.expandSidebar")
+              : t("topbar.collapseSidebar")
+          }
+          tooltip={
+            ws.sidebarCollapsed()
+              ? t("topbar.expandSidebar")
+              : t("topbar.collapseSidebar")
+          }
+          selected={!ws.sidebarCollapsed()}
+          onPress={() => ws.toggleSidebarCollapsed()}
+          class={`w-7 h-7 items-center justify-center rounded-(--radius) border hover:bg-accent ${
+            ws.sidebarCollapsed()
+              ? "border-primary/50 bg-primary/10"
+              : "border-border bg-secondary"
+          }`}
+        >
+          <Text
+            class={`text-xs font-mono font-bold ${
+              ws.sidebarCollapsed() ? "text-primary" : "text-foreground"
+            }`}
+          >
+            {ws.sidebarCollapsed() ? "»" : "«"}
+          </Text>
+        </Button>
+
         <View class="flex-row items-center gap-2">
           {supportsNativeImageView() ? (
             <Image
@@ -124,7 +158,7 @@ export function TopBar() {
 
         <AppButton
           testID="topbar-import-btn"
-          label="Import"
+          label={t("topbar.import")}
           variant="secondary"
           size="xs"
           onPress={() => ws.openImportModal("curl")}
@@ -132,7 +166,7 @@ export function TopBar() {
 
         <AppButton
           testID="topbar-migrate-btn"
-          label="Migrate"
+          label={t("topbar.migrate")}
           variant="secondary"
           size="xs"
           onPress={() => ws.openMigrationWizard()}
@@ -140,14 +174,14 @@ export function TopBar() {
 
         <AppButton
           testID="topbar-export-curl-btn"
-          label="Export cURL"
+          label={t("topbar.exportCurl")}
           variant="ghost"
           size="xs"
           onPress={handleExportCurl}
         />
       </View>
 
-      {/* Right: Environment Selector + Quick Preview Popover + Theme Toggle */}
+      {/* Right: Environment Selector + Quick Preview Popover + Theme/Language Toggle */}
       <View class="flex-row items-center gap-2">
         <View class="flex-row items-center gap-1.5">
           <View
@@ -165,8 +199,8 @@ export function TopBar() {
             onChange={(val) =>
               ws.setActiveEnvId(val === NO_ENV_VALUE ? null : val)
             }
-            placeholder="No Environment"
-            triggerClass="min-w-[156px]"
+            placeholder={t("topbar.noEnvironment")}
+            triggerClass="min-w-[148px]"
             align="end"
           />
 
@@ -174,8 +208,8 @@ export function TopBar() {
           <View ref={(node) => previewTriggerRef.set(node)}>
             <Button
               testID="topbar-env-preview-btn"
-              accessibilityLabel="Preview active environment variables"
-              tooltip="Preview active environment variables"
+              accessibilityLabel={t("topbar.envPreviewTooltip")}
+              tooltip={t("topbar.envPreviewTooltip")}
               expanded={previewOpen()}
               hasPopup
               onPress={() => previewOpen.update((v) => !v)}
@@ -220,17 +254,25 @@ export function TopBar() {
                 <View class="flex-row items-center justify-between border-b border-border pb-2">
                   <View class="flex-col gap-0.5 flex-1">
                     <Text class="text-xs font-semibold text-popover-foreground line-clamp-1">
-                      {activeEnv()?.name ?? "No Active Environment"}
+                      {activeEnv()?.name ?? t("topbar.noActiveEnvironment")}
                     </Text>
                     <Text class="text-[10px] text-muted-foreground">
                       {activeEnv()
-                        ? `${enabledVarCount()} enabled of ${activeVarList().length} variable${activeVarList().length === 1 ? "" : "s"}`
-                        : "Select an environment to interpolate {{variables}}"}
+                        ? t(
+                            activeVarList().length === 1
+                              ? "topbar.envPreviewCountOne"
+                              : "topbar.envPreviewCountMany",
+                            {
+                              enabled: enabledVarCount(),
+                              total: activeVarList().length,
+                            },
+                          )
+                        : t("topbar.envPreviewInterpolate")}
                     </Text>
                   </View>
                   <Button
                     testID="topbar-env-preview-close"
-                    accessibilityLabel="Close environment preview"
+                    accessibilityLabel={t("topbar.envPreviewClose")}
                     onPress={() => previewOpen.set(false)}
                     class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
                   >
@@ -248,8 +290,8 @@ export function TopBar() {
                 >
                   <Text class="text-xs text-muted-foreground text-center">
                     {activeEnv()
-                      ? "No variables defined in this environment yet."
-                      : "No active environment selected."}
+                      ? t("topbar.envPreviewEmpty")
+                      : t("topbar.envPreviewNone")}
                   </Text>
                 </View>
 
@@ -262,10 +304,10 @@ export function TopBar() {
                   }
                 >
                   <Text class="flex-1 text-[10px] font-semibold uppercase text-muted-foreground">
-                    Variable
+                    {t("topbar.variable")}
                   </Text>
                   <Text class="flex-1 text-[10px] font-semibold uppercase text-muted-foreground">
-                    Value
+                    {t("common.value")}
                   </Text>
                 </View>
 
@@ -281,7 +323,7 @@ export function TopBar() {
                       const v = item();
                       if (!v) return "";
                       if (v.secret) return "••••••••";
-                      return v.value || "(empty)";
+                      return v.value || t("common.empty");
                     };
                     return (
                       <View
@@ -294,7 +336,7 @@ export function TopBar() {
                         }
                       >
                         <Text class="flex-1 text-[11px] font-mono font-medium text-amber-400 line-clamp-1">
-                          {item()?.key ? `{{${item()!.key}}}` : "(unnamed)"}
+                          {item()?.key ? `{{${item()!.key}}}` : t("common.unnamed")}
                         </Text>
                         <Text class="flex-1 text-[11px] font-mono text-popover-foreground line-clamp-1">
                           {displayValue()}
@@ -307,7 +349,12 @@ export function TopBar() {
                 {/* Overflow notice when > MAX_PREVIEW_SLOTS */}
                 <View class={extraVarCount() > 0 ? "px-1" : "hidden"}>
                   <Text class="text-[10px] text-muted-foreground">
-                    {`+${extraVarCount()} more variable${extraVarCount() === 1 ? "" : "s"} — open Envs to view all`}
+                    {t(
+                      extraVarCount() === 1
+                        ? "topbar.envPreviewMoreOne"
+                        : "topbar.envPreviewMoreMany",
+                      { count: extraVarCount() },
+                    )}
                   </Text>
                 </View>
 
@@ -315,7 +362,7 @@ export function TopBar() {
                 <View class="flex-row items-center justify-end border-t border-border pt-2">
                   <AppButton
                     testID="topbar-env-preview-manage-btn"
-                    label="Manage Environments"
+                    label={t("topbar.manageEnvironments")}
                     variant="secondary"
                     size="xs"
                     onPress={handleManageEnvironments}
@@ -330,7 +377,7 @@ export function TopBar() {
 
         <AppButton
           testID="topbar-cookies-btn"
-          label="Cookies"
+          label={t("topbar.cookies")}
           variant="ghost"
           size="xs"
           onPress={() => ws.openMainView({ kind: "cookies" })}
@@ -338,7 +385,7 @@ export function TopBar() {
 
         <AppButton
           testID="topbar-database-btn"
-          label="Storage"
+          label={t("topbar.storage")}
           variant="ghost"
           size="xs"
           onPress={() => ws.openDatabaseModal()}
@@ -346,7 +393,7 @@ export function TopBar() {
 
         <AppButton
           testID="topbar-settings-btn"
-          label="Settings"
+          label={t("topbar.settings")}
           variant="ghost"
           size="xs"
           onPress={() => ws.openMainView({ kind: "settings" })}
@@ -354,8 +401,8 @@ export function TopBar() {
 
         <Button
           testID="topbar-update-btn"
-          accessibilityLabel="Software Updates"
-          tooltip="Check for updates and switch Stable / Beta channel"
+          accessibilityLabel={t("topbar.softwareUpdates")}
+          tooltip={t("topbar.updatesTooltip")}
           onPress={() => updater.openModal()}
           class={`flex-row items-center gap-1.5 rounded-(--radius) border px-2 py-1 hover:bg-accent ${
             updater.hasActionableUpdate()
@@ -382,15 +429,44 @@ export function TopBar() {
           >
             {updater.hasActionableUpdate()
               ? updater.status() === "scheduled-on-quit"
-                ? "Update Ready"
-                : "Update"
-              : "Updates"}
+                ? t("topbar.updateReady")
+                : t("topbar.update")
+              : t("topbar.updates")}
           </Text>
         </Button>
 
         <AppButton
+          testID="topbar-locale-btn"
+          label={(() => {
+            const locales = i18n.supportedLocales();
+            if (locales.length === 2) {
+              const target = locales.find((item) => item.code !== i18n.locale()) ?? locales[0];
+              return target.shortLabel;
+            }
+            return i18n.currentLocaleMeta().shortLabel;
+          })()}
+          accessibilityLabel={t("topbar.switchLanguage")}
+          variant="ghost"
+          size="xs"
+          onPress={() => {
+            const locales = i18n.supportedLocales();
+            if (locales.length <= 2) {
+              i18n.cycleLocale();
+              return;
+            }
+            void Menu.popup(
+              locales.map((item) => ({
+                label: item.nativeName,
+                checked: item.code === i18n.locale(),
+                onSelect: () => i18n.setLocale(item.code),
+              })),
+            );
+          }}
+        />
+
+        <AppButton
           testID="topbar-theme-btn"
-          label={colorScheme() === "dark" ? "Light" : "Dark"}
+          label={colorScheme() === "dark" ? t("topbar.themeLight") : t("topbar.themeDark")}
           variant="ghost"
           size="xs"
           onPress={() =>

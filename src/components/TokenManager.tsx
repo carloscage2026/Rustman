@@ -7,6 +7,7 @@
 
 import { Clipboard, computed, List, Text, View } from "nsh";
 import { useOAuth } from "../auth";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type { OAuth2Token } from "../types/models";
 import { AppButton } from "./ui";
@@ -34,27 +35,30 @@ function expiry(token: OAuth2Token): { text: string; expired: boolean } {
 export function TokenManager() {
   const ws = useWorkspace();
   const oauth = useOAuth();
+  const { t } = useI18n();
   const tokens = computed(() => oauth.tokens());
 
   return (
     <View testID="token-manager" class="flex-col flex-1 gap-3 p-4 bg-background">
       <View class="flex-row items-start justify-between gap-3">
         <View class="flex-col flex-1 gap-1">
-          <Text class="text-sm font-bold text-foreground">OAuth 2.0 Tokens</Text>
+          <Text class="text-sm font-bold text-foreground">
+            {t("tokens.oauth20Tokens")}
+          </Text>
           <Text class="text-[11px] text-muted-foreground">
-            Tokens are shared by requests with the same grant, token URL, client, scope, audience and resource, and are refreshed before they expire.
+            {t("tokens.tokensAreSharedByRequestsWith")}
           </Text>
         </View>
         <View class="flex-row items-center gap-2">
           <AppButton
             testID="tokens-clear-all-btn"
-            label="Delete All"
+            label={t("tokens.deleteAll")}
             variant="danger"
             size="sm"
             disabled={tokens().length === 0}
             onPress={() => oauth.clearTokens()}
           />
-          <AppButton testID="tokens-back-btn" label="← Back to Request" variant="secondary" size="sm" onPress={() => ws.showRequestView()} />
+          <AppButton testID="tokens-back-btn" label={t("common.backToRequest")} variant="secondary" size="sm" onPress={() => ws.showRequestView()} />
         </View>
       </View>
 
@@ -62,9 +66,11 @@ export function TokenManager() {
         testID="tokens-empty"
         class={tokens().length === 0 ? "flex-1 items-center justify-center rounded-(--radius) border border-border bg-card p-6 gap-1" : "hidden"}
       >
-        <Text class="text-xs font-semibold text-foreground">No tokens</Text>
+        <Text class="text-xs font-semibold text-foreground">
+          {t("tokens.noTokens")}
+        </Text>
         <Text class="text-[11px] text-muted-foreground text-center">
-          Use Get New Access Token in an OAuth 2.0 Auth tab, or send a request with client credentials.
+          {t("tokens.useGetNewAccessTokenIn")}
         </Text>
       </View>
 
@@ -86,15 +92,15 @@ export function TokenManager() {
             </Text>
             <AppButton
               testID={`tokens-copy-${index()}`}
-              label="Copy Token"
+              label={t("tokens.copyToken")}
               variant="ghost"
               size="xs"
               onPress={() => {
                 void Clipboard.writeText(token().accessToken);
-                ws.showToast("Access token copied", "success");
+                ws.showToast(t("tokens.accessTokenCopied"), "success");
               }}
             />
-            <AppButton testID={`tokens-delete-${index()}`} label="Delete" variant="ghost" size="xs" onPress={() => oauth.deleteToken(token().id)} />
+            <AppButton testID={`tokens-delete-${index()}`} label={t("common.delete")} variant="ghost" size="xs" onPress={() => oauth.deleteToken(token().id)} />
           </View>
         )}
       </List>

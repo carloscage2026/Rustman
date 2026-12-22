@@ -11,6 +11,7 @@ import { computed, effect, signal, Text, untracked, View } from "nsh";
 import { formatByteSize } from "../../engine/format";
 import { useLoadTests } from "../../loadtest";
 import type { LoadRunResult, SecondBucket } from "../../loadtest";
+import { useI18n } from "../../i18n";
 import { useWorkspace } from "../../types/contracts";
 import { formatDateTime } from "../testing/ReportView";
 import { AppButton, DropdownMenu, EmptyState, Visible } from "../ui";
@@ -99,6 +100,7 @@ function Tile(props: { label: string; value: string; testID?: string; tone?: str
 export function LoadRunView() {
   const ws = useWorkspace();
   const loads = useLoadTests();
+  const { t } = useI18n();
   const runId = computed(() => {
     const view = ws.mainView();
     return view.kind === "loadrun" ? view.runId : null;
@@ -196,17 +198,17 @@ export function LoadRunView() {
                 : ""}
             </Text>
           </View>
-          <AppButton testID="loadrun-stop" label="Stop" variant="danger" size="sm" class={isLive() ? "" : "hidden"} onPress={() => loads.stop(true)} />
-          <AppButton testID="loadrun-stop-now" label="Stop Now" variant="ghost" size="sm" class={isLive() ? "" : "hidden"} onPress={() => loads.stop(false)} />
+          <AppButton testID="loadrun-stop" label={t("loadrun.stop")} variant="danger" size="sm" class={isLive() ? "" : "hidden"} onPress={() => loads.stop(true)} />
+          <AppButton testID="loadrun-stop-now" label={t("loadrun.stopNow")} variant="ghost" size="sm" class={isLive() ? "" : "hidden"} onPress={() => loads.stop(false)} />
           <AppButton testID="loadrun-export-html" label="HTML" variant="secondary" size="sm" disabled={isLive()} onPress={() => void exportAs("html")} />
           <AppButton testID="loadrun-export-json" label="JSON" variant="secondary" size="sm" disabled={isLive()} onPress={() => void exportAs("json")} />
           <AppButton testID="loadrun-export-csv" label="CSV" variant="secondary" size="sm" disabled={isLive()} onPress={() => void exportAs("csv")} />
-          <AppButton testID="loadrun-open-test" label="Test Settings" variant="ghost" size="sm"
+          <AppButton testID="loadrun-open-test" label={t("loadrun.testSettings")} variant="ghost" size="sm"
             onPress={() => {
               const id = testId();
               if (id) loads.openTest(id);
             }} />
-          <AppButton testID="loadrun-delete" label="Delete" variant="ghost" size="sm" disabled={isLive()}
+          <AppButton testID="loadrun-delete" label={t("common.delete")} variant="ghost" size="sm" disabled={isLive()}
             onPress={() => {
               const id = runId();
               if (id) void loads.deleteResult(id);
@@ -215,25 +217,25 @@ export function LoadRunView() {
         <Text testID="loadrun-export-path" class={lastExport() ? "text-[11px] font-mono text-muted-foreground" : "hidden"}>{lastExport() ?? ""}</Text>
 
         <View class="flex-row flex-wrap gap-2">
-          <Tile label="Requests / s now" value={String(lastSecond()?.requests ?? 0)} testID="loadrun-rps-now" />
-          <Tile label="Requests / s overall" value={String(snap()?.rps ?? 0)} testID="loadrun-rps" />
-          <Tile label="Requests" value={String(snap()?.requests ?? 0)} testID="loadrun-requests" />
-          <Tile label="Failed" value={`${errorPercent()}%`} testID="loadrun-failed" tone={errorPercent() > 0 ? "text-rose-400" : "text-foreground"} />
+          <Tile label={t("loadrun.requestsSNow")} value={String(lastSecond()?.requests ?? 0)} testID="loadrun-rps-now" />
+          <Tile label={t("loadrun.requestsSOverall")} value={String(snap()?.rps ?? 0)} testID="loadrun-rps" />
+          <Tile label={t("loadrun.requests")} value={String(snap()?.requests ?? 0)} testID="loadrun-requests" />
+          <Tile label={t("loadrun.failed")} value={`${errorPercent()}%`} testID="loadrun-failed" tone={errorPercent() > 0 ? "text-rose-400" : "text-foreground"} />
           <Tile label="p50" value={`${snap()?.latency.p50 ?? 0} ms`} />
           <Tile label="p95" value={`${snap()?.latency.p95 ?? 0} ms`} testID="loadrun-p95" />
           <Tile label="p99" value={`${snap()?.latency.p99 ?? 0} ms`} />
-          <Tile label="Active VUs" value={String(snap()?.activeVus ?? 0)} testID="loadrun-vus" />
-          <Tile label="Dropped iterations" value={String(snap()?.droppedIterations ?? 0)} />
-          <Tile label="Received" value={formatByteSize(snap()?.bytes ?? 0)} />
-          <Tile label="Checks failed" value={String(snap()?.checksFailed ?? 0)} />
+          <Tile label={t("loadrun.activeVus")} value={String(snap()?.activeVus ?? 0)} testID="loadrun-vus" />
+          <Tile label={t("loadrun.droppedIterations")} value={String(snap()?.droppedIterations ?? 0)} />
+          <Tile label={t("loadrun.received")} value={formatByteSize(snap()?.bytes ?? 0)} />
+          <Tile label={t("loadrun.checksFailed")} value={String(snap()?.checksFailed ?? 0)} />
         </View>
 
         <View class="flex-row gap-2">
-          <Chart testID="loadrun-chart-rps" title="Requests per second (failed in red)" points={shown()} value={(p) => p.requests}
+          <Chart testID="loadrun-chart-rps" title={t("loadrun.requestsPerSecondFailedInRed")} points={shown()} value={(p) => p.requests}
             part={(p) => p.failed} ghost={ghost()} color="bg-sky-500/80" unit="" />
-          <Chart testID="loadrun-chart-latency" title="p95 latency" points={shown()} value={(p) => p.p95} ghost={ghost()}
+          <Chart testID="loadrun-chart-latency" title={t("loadrun.p95Latency")} points={shown()} value={(p) => p.p95} ghost={ghost()}
             color="bg-orange-500/80" unit=" ms" />
-          <Chart testID="loadrun-chart-vus" title="Active VUs" points={shown()} value={(p) => p.activeVus} ghost={ghost()}
+          <Chart testID="loadrun-chart-vus" title={t("loadrun.activeVus")} points={shown()} value={(p) => p.activeVus} ghost={ghost()}
             color="bg-violet-500/80" unit="" />
         </View>
         <Text testID="loadrun-ghost-legend" class={compare() ? "text-[10px] text-amber-300" : "hidden"}>
@@ -242,11 +244,11 @@ export function LoadRunView() {
 
         {/* Tabs: the panes fit without scrolling (wheel scrolling aborts NSH 0.8.1 on macOS 13). */}
         <View class="flex-row items-center gap-1 border-b border-border pb-1">
-          <AppButton testID="loadrun-tab-steps" label={`Steps · ${snap()?.steps.length ?? 0}`} size="xs"
+          <AppButton testID="loadrun-tab-steps" label={t("loadrun.stepsCount", { count: snap()?.steps.length ?? 0 })} size="xs"
             variant={pane() === "steps" ? "primary" : "ghost"} onPress={() => pane.set("steps")} />
-          <AppButton testID="loadrun-tab-checks" label="Thresholds & Errors" size="xs"
+          <AppButton testID="loadrun-tab-checks" label={t("loadrun.thresholdsErrors")} size="xs"
             variant={pane() === "checks" ? "primary" : "ghost"} onPress={() => pane.set("checks")} />
-          <AppButton testID="loadrun-tab-compare" label="Compare" size="xs" disabled={isLive()}
+          <AppButton testID="loadrun-tab-compare" label={t("loadrun.compare")} size="xs" disabled={isLive()}
             variant={pane() === "compare" ? "primary" : "ghost"} onPress={() => pane.set("compare")} />
         </View>
         <Visible when={pane() === "steps"} testID="loadrun-pane-steps" class="flex-col flex-1">

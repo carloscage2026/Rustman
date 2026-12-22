@@ -11,6 +11,7 @@ import { Checkbox } from "nsh/base";
 import { findFolderAncestorPath } from "../../engine/collectionTree";
 import { orderedRunEntries, useTesting } from "../../testing";
 import type { CollectionRunTarget } from "../../testing";
+import { useI18n } from "../../i18n";
 import { useWorkspace } from "../../types/contracts";
 import { AppButton, EmptyState, MethodBadge } from "../ui";
 import { RunSettingsForm } from "./RunSettingsForm";
@@ -18,6 +19,7 @@ import { RunSettingsForm } from "./RunSettingsForm";
 export function RunnerView() {
   const ws = useWorkspace();
   const testing = useTesting();
+  const { t } = useI18n();
 
   const target = computed<CollectionRunTarget | null>(() => {
     const view = ws.mainView();
@@ -127,15 +129,17 @@ export function RunnerView() {
         {/* Header */}
         <View class="flex-row items-start justify-between gap-3">
           <View class="flex-col flex-1 gap-1">
-            <Text class="text-sm font-bold text-foreground">Run {title()}</Text>
+            <Text class="text-sm font-bold text-foreground">
+              {t("runner.runTitle", { title: title() })}
+            </Text>
             <Text class="text-[11px] text-muted-foreground">
-              Sends the checked requests in this order with their scripts, assertions and extractors. WebSocket requests are left out.
+              {t("runner.sendsTheCheckedRequestsInThis")}
             </Text>
           </View>
           <View class="flex-row items-center gap-2">
             <AppButton
               testID="runner-save-scenario-btn"
-              label="Save as Scenario"
+              label={t("runner.saveAsScenario")}
               variant="secondary"
               size="sm"
               disabled={includedCount() === 0}
@@ -143,7 +147,7 @@ export function RunnerView() {
             />
             <AppButton
               testID="runner-view-run-btn"
-              label="View Run"
+              label={t("runner.viewRun")}
               variant="ghost"
               size="sm"
               class={runningId() ? "" : "hidden"}
@@ -154,7 +158,7 @@ export function RunnerView() {
             />
             <AppButton
               testID="runner-run-btn"
-              label={`Run ${includedCount()} Request${includedCount() === 1 ? "" : "s"}`}
+              label={t(includedCount() === 1 ? "runner.runRequestsOne" : "runner.runRequestsMany", { count: includedCount() })}
               variant="primary"
               size="sm"
               disabled={includedCount() === 0 || Boolean(runningId())}
@@ -168,16 +172,19 @@ export function RunnerView() {
           <View class="flex-col flex-1 gap-2 rounded-(--radius) border border-border bg-card/40 p-2">
             <View class="flex-row items-center justify-between gap-2 px-1">
               <Text class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                Requests · {String(includedCount())} of {String(rows().length)}
+                {t("runner.requestsIncludedcountOfCount", { includedCount: includedCount(), count: rows().length })}
               </Text>
               <View class="flex-row items-center gap-1">
-                <AppButton testID="runner-select-all" label="All" variant="ghost" size="xs" onPress={() => setAll(true)} />
-                <AppButton testID="runner-select-none" label="None" variant="ghost" size="xs" onPress={() => setAll(false)} />
-                <AppButton testID="runner-reset-order" label="Reset Order" variant="ghost" size="xs" onPress={resetOrder} />
+                <AppButton testID="runner-select-all" label={t("runner.all")} variant="ghost" size="xs" onPress={() => setAll(true)} />
+                <AppButton testID="runner-select-none" label={t("runner.none")} variant="ghost" size="xs" onPress={() => setAll(false)} />
+                <AppButton testID="runner-reset-order" label={t("runner.resetOrder")} variant="ghost" size="xs" onPress={resetOrder} />
               </View>
             </View>
             <View class={rows().length === 0 ? "flex-1" : "hidden"}>
-              <EmptyState title="No HTTP requests" subtitle="Add requests to this collection or folder to run them." />
+              <EmptyState
+                title={t("runner.noHttpRequests")}
+                subtitle={t("runner.addRequestsToThisCollectionOr")}
+              />
             </View>
             <List
               testID="runner-request-list"
@@ -236,7 +243,9 @@ export function RunnerView() {
 
           {/* Settings */}
           <View class="flex-col w-[440px] gap-2 rounded-(--radius) border border-border bg-card/40 p-3">
-            <Text class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Run settings</Text>
+            <Text class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {t("runner.runSettings")}
+            </Text>
             <RunSettingsForm
               testIDPrefix="runner"
               settings={config()?.settings ?? testing.runnerConfig({ collectionId: "", folderId: null }).settings}

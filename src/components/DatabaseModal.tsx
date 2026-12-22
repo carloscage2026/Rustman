@@ -12,6 +12,7 @@
 import { Clipboard, effect, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { formatByteSize } from "../engine";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type {
   DatabaseBackupResult,
@@ -36,6 +37,7 @@ export function DatabaseModal() {
   const ws = useWorkspace();
   const testing = useTesting();
   const loads = useLoadTests();
+  const { t } = useI18n();
 
   const status = signal<DatabaseStatus | null>(null);
   const loading = signal(false);
@@ -203,16 +205,16 @@ export function DatabaseModal() {
   // Built once with per-cell value bindings, so count changes (e.g. every tab
   // or draft edit touching `ws.tabs()`) update the texts instead of recreating
   // the cards.
-  const countMetrics: { id: string; label: string; value: () => number }[] = [
-    { id: "collections", label: "Collections", value: () => st()?.counts.collections ?? ws.collections().length },
-    { id: "folders", label: "Folders", value: () => st()?.counts.folders ?? 0 },
-    { id: "requests", label: "Requests", value: () => st()?.counts.requests ?? 0 },
-    { id: "environments", label: "Envs", value: () => st()?.counts.environments ?? ws.environments().length },
-    { id: "history", label: "History", value: () => st()?.counts.history ?? ws.history().length },
-    { id: "tabs", label: "Tabs", value: () => st()?.counts.sessionTabs ?? ws.tabs().length },
-    { id: "scenarios", label: "Scenarios", value: () => st()?.counts.scenarios ?? testing.scenarios().length },
-    { id: "runs", label: "Runs", value: () => st()?.counts.runReports ?? testing.recentReports().length },
-    { id: "load-runs", label: "Load Runs", value: () => st()?.counts.loadRuns ?? loads.runs().length },
+  const countMetrics: { id: string; label: () => string; value: () => number }[] = [
+    { id: "collections", label: () => t("database.collections"), value: () => st()?.counts.collections ?? ws.collections().length },
+    { id: "folders", label: () => t("database.folders"), value: () => st()?.counts.folders ?? 0 },
+    { id: "requests", label: () => t("database.requests"), value: () => st()?.counts.requests ?? 0 },
+    { id: "environments", label: () => t("database.envs"), value: () => st()?.counts.environments ?? ws.environments().length },
+    { id: "history", label: () => t("database.history"), value: () => st()?.counts.history ?? ws.history().length },
+    { id: "tabs", label: () => t("database.tabs"), value: () => st()?.counts.sessionTabs ?? ws.tabs().length },
+    { id: "scenarios", label: () => t("database.scenarios"), value: () => st()?.counts.scenarios ?? testing.scenarios().length },
+    { id: "runs", label: () => t("database.runs"), value: () => st()?.counts.runReports ?? testing.recentReports().length },
+    { id: "load-runs", label: () => t("database.loadRuns"), value: () => st()?.counts.loadRuns ?? loads.runs().length },
   ];
   const countCards = countMetrics.map((metric) => (
     <View
@@ -222,7 +224,7 @@ export function DatabaseModal() {
       <Text class="text-xs font-mono font-bold text-foreground">
         {String(metric.value())}
       </Text>
-      <Text class="text-[10px] text-muted-foreground">{metric.label}</Text>
+      <Text class="text-[10px] text-muted-foreground">{metric.label()}</Text>
     </View>
   ));
 
@@ -231,7 +233,7 @@ export function DatabaseModal() {
       testID="database-dialog"
       open={ws.databaseModalOpen()}
       onClose={() => ws.closeDatabaseModal()}
-      title="Local Storage & SQLite Database"
+      title={t("database.localStorageSqliteDatabase")}
       widthClass="w-[560px]"
     >
       {/* Engine & Path Summary */}
@@ -239,7 +241,7 @@ export function DatabaseModal() {
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-2">
             <Text class="text-xs font-semibold text-foreground">
-              Storage Engine
+              {t("database.storageEngine")}
             </Text>
             <View
               testID="database-engine-badge"
@@ -265,7 +267,7 @@ export function DatabaseModal() {
 
           <AppButton
             testID="database-refresh-btn"
-            label={loading() ? "Refreshing…" : "Refresh"}
+            label={loading() ? t("database.refreshing") : t("common.refresh")}
             variant="ghost"
             size="xs"
             disabled={loading() || activeBusy()}
@@ -278,12 +280,12 @@ export function DatabaseModal() {
             testID="database-path-text"
             class="flex-1 text-[11px] font-mono text-muted-foreground line-clamp-1"
           >
-            {st()?.dbPath ?? "In-memory / KV storage (no local .db file)"}
+            {st()?.dbPath ?? t("database.kvStorageNoLocalDbFile")}
           </Text>
           <View class={st()?.dbPath ? "" : "hidden"}>
             <AppButton
               testID="database-copy-path-btn"
-              label="Copy Path"
+              label={t("database.copyPath")}
               variant="ghost"
               size="xs"
               onPress={() => void handleCopyPath(st()?.dbPath)}
@@ -335,17 +337,17 @@ export function DatabaseModal() {
       <View class="flex-col gap-1.5 rounded border border-border bg-background/40 p-3">
         <View class="flex-row items-center justify-between">
           <Text class="text-xs font-semibold text-foreground">
-            Request History Retention Limit
+            {t("database.requestHistoryRetentionLimit")}
           </Text>
           <Text
             testID="database-history-limit-label"
             class="text-[11px] font-mono text-primary font-semibold"
           >
-            {`${ws.historyLimit().toLocaleString()} entries`}
+            {t("database.limitEntries", { limit: ws.historyLimit().toLocaleString() })}
           </Text>
         </View>
         <Text class="text-[11px] text-muted-foreground">
-          Indexed SQLite history automatically trims oldest entries beyond this limit. Open tabs are also restored automatically on launch.
+          {t("database.indexedSqliteHistoryAutomaticallyTrimsOldest")}
         </Text>
         <View class="flex-row items-center gap-1.5 pt-1">
           {HISTORY_LIMIT_OPTIONS.map((opt) => {
@@ -380,13 +382,15 @@ export function DatabaseModal() {
       {/* Run report retention */}
       <View class="flex-col gap-1.5 rounded border border-border bg-background/40 p-3">
         <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-semibold text-foreground">Run Reports to Keep</Text>
+          <Text class="text-xs font-semibold text-foreground">
+            {t("database.runReportsToKeep")}
+          </Text>
           <Text testID="database-report-limit-label" class="text-[11px] font-mono text-primary font-semibold">
-            {`${testing.reportLimit().toLocaleString()} runs`}
+            {t("database.limitRuns", { limit: testing.reportLimit().toLocaleString() })}
           </Text>
         </View>
         <Text class="text-[11px] text-muted-foreground">
-          Older reports of collection runs and scenarios are deleted with their steps after each run.
+          {t("database.olderReportsOfCollectionRunsAnd")}
         </Text>
         <View class="flex-row items-center gap-1.5 pt-1">
           {REPORT_LIMIT_OPTIONS.map((opt) => {
@@ -416,13 +420,15 @@ export function DatabaseModal() {
       {/* Maintenance Actions */}
       <View class="flex-col gap-2">
         <Text class="text-xs font-semibold text-foreground">
-          Backup, Export & Maintenance
+          {t("database.backupExportMaintenance")}
         </Text>
         <View class="flex-row items-center gap-2">
           <AppButton
             testID="database-backup-btn"
             label={
-              busyAction() === "backup" ? "Backing up…" : "Backup Database (.db)"
+              busyAction() === "backup"
+                ? t("database.backingUp")
+                : t("database.backupDatabaseDb")
             }
             variant="primary"
             size="sm"
@@ -432,7 +438,9 @@ export function DatabaseModal() {
           <AppButton
             testID="database-export-json-btn"
             label={
-              busyAction() === "export" ? "Exporting…" : "Export JSON Snapshot"
+              busyAction() === "export"
+                ? t("database.exporting")
+                : t("database.exportJsonSnapshot")
             }
             variant="secondary"
             size="sm"
@@ -443,8 +451,8 @@ export function DatabaseModal() {
             testID="database-integrity-btn"
             label={
               busyAction() === "integrity"
-                ? "Checking…"
-                : "Integrity Check"
+                ? t("database.checking")
+                : t("database.integrityCheck")
             }
             variant="secondary"
             size="sm"
@@ -453,7 +461,11 @@ export function DatabaseModal() {
           />
           <AppButton
             testID="database-vacuum-btn"
-            label={busyAction() === "vacuum" ? "Compacting…" : "Compact"}
+            label={
+              busyAction() === "vacuum"
+                ? t("database.compacting")
+                : t("database.compact")
+            }
             variant="ghost"
             size="sm"
             disabled={activeBusy()}
@@ -572,7 +584,7 @@ export function DatabaseModal() {
       <View class="flex-row items-center justify-end pt-2 border-t border-border">
         <AppButton
           testID="database-close-btn"
-          label="Close"
+          label={t("common.close")}
           variant="secondary"
           onPress={() => ws.closeDatabaseModal()}
         />

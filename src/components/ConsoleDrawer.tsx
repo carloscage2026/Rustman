@@ -25,6 +25,7 @@ import {
 } from "../engine";
 import { useTesting } from "../testing";
 import { useLoadTests } from "../loadtest";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import { useUpdater } from "../updater";
 import type {
@@ -162,6 +163,7 @@ export function StatusBar() {
   const updater = useUpdater();
   const testing = useTesting();
   const loads = useLoadTests();
+  const { t } = useI18n();
 
   const runningTests = computed(() => testing.liveRuns().filter((r) => r.report.status === "running"));
 
@@ -189,8 +191,10 @@ export function StatusBar() {
   const envLabel = computed(() => {
     const env = ws.activeEnvironment();
     const globalsCount = ws.globals().length;
-    const envPart = env ? `Env: ${env.name}` : "No Env";
-    return globalsCount > 0 ? `${envPart} · Globals: ${globalsCount}` : envPart;
+    const envPart = env ? t("console.envName", { name: env.name }) : t("console.noEnv");
+    return globalsCount > 0
+      ? t("console.envpartGlobalsGlobalscount", { envPart, globalsCount })
+      : envPart;
   });
 
   return (
@@ -211,7 +215,9 @@ export function StatusBar() {
           <Text class="text-[10px] font-mono text-muted-foreground">
             {ws.consoleOpen() ? "▾" : "▸"}
           </Text>
-          <Text class="text-[11px] font-semibold text-foreground">Console</Text>
+          <Text class="text-[11px] font-semibold text-foreground">
+            {t("console.console")}
+          </Text>
           <View
             class={
               ws.consoleEntries().length > 0
@@ -264,15 +270,15 @@ export function StatusBar() {
         >
           <View class="w-1.5 h-1.5 rounded-full bg-orange-400" />
           <Text testID="statusbar-load-label" class="text-[10px] font-mono text-orange-300">
-            {`Load test · ${loads.live()?.snapshot?.activeVus ?? 0} VUs · ${(() => {
-              const p = loads.live()?.points ?? [];
-              return p.length > 0 ? p[p.length - 1].requests : 0;
-            })()} req/s`}
+            {t("console.loadTestVusVusCountReq", { vus: loads.live()?.snapshot?.activeVus ?? 0, count: (() => {
+                const p = loads.live()?.points ?? [];
+                return p.length > 0 ? p[p.length - 1].requests : 0;
+              })() })}
           </Text>
         </Button>
         <Button
           testID="statusbar-runs-btn"
-          accessibilityLabel="Show the running test"
+          accessibilityLabel={t("console.showTheRunningTest")}
           onPress={() => {
             const first = runningTests()[0];
             if (first) testing.openReport(first.runId);
@@ -282,8 +288,8 @@ export function StatusBar() {
           <View class="w-1.5 h-1.5 rounded-full bg-sky-400" />
           <Text testID="statusbar-runs-label" class="text-[10px] font-mono text-sky-300">
             {runningTests().length === 1
-              ? `Running ${runningTests()[0].report.sourceName} · ${runningTests()[0].report.totals.steps} steps`
-              : `${runningTests().length} runs`}
+              ? t("console.runningNameStepsSteps", { name: runningTests()[0].report.sourceName, steps: runningTests()[0].report.totals.steps })
+              : t("console.countRuns", { count: runningTests().length })}
           </Text>
         </Button>
         <Text class="text-[10px] font-mono text-muted-foreground">
@@ -291,8 +297,8 @@ export function StatusBar() {
         </Text>
         <Button
           testID="statusbar-database-btn"
-          accessibilityLabel="Database & Storage"
-          tooltip="View SQLite storage status, backup, integrity check & history limit"
+          accessibilityLabel={t("console.databaseStorage")}
+          tooltip={t("console.viewSqliteStorageStatusBackupIntegrity")}
           onPress={() => ws.openDatabaseModal()}
           class="flex-row items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent"
         >
@@ -304,7 +310,7 @@ export function StatusBar() {
             }
           />
           <Text class="text-[10px] font-mono text-muted-foreground">
-            {ws.storageBackend() === "sqlite" ? "SQLite" : "Storage"}
+            {ws.storageBackend() === "sqlite" ? "SQLite" : t("console.storage")}
           </Text>
         </Button>
         <Text class="text-[10px] font-mono text-muted-foreground/70">
@@ -312,7 +318,7 @@ export function StatusBar() {
         </Text>
         <Button
           testID="statusbar-update-btn"
-          accessibilityLabel="Software Updates"
+          accessibilityLabel={t("console.softwareUpdates")}
           onPress={() => updater.openModal()}
           class="flex-row items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent"
         >
@@ -333,8 +339,10 @@ export function StatusBar() {
             }`}
           >
             {updater.hasActionableUpdate() && updater.availableUpdate()
-              ? `Update v${updater.availableUpdate()!.version}`
-              : `${updater.currentVersionLabel()} · ${updater.channel() === "beta" ? "Beta" : "Stable"}`}
+              ? t("console.updateVVersion", { version: updater.availableUpdate()!.version })
+              : `${updater.currentVersionLabel()} · ${
+                  updater.channel() === "beta" ? "Beta" : t("console.stable")
+                }`}
           </Text>
         </Button>
       </View>
@@ -348,6 +356,24 @@ export function StatusBar() {
 
 export function ConsoleDrawer() {
   const ws = useWorkspace();
+  const { t } = useI18n();
+
+  const filterLabel = (id: ConsoleFilter): string => {
+    switch (id) {
+      case "all":
+        return t("console.all");
+      case "network":
+        return t("console.network");
+      case "log":
+        return t("console.log");
+      case "info":
+        return t("console.info");
+      case "warn":
+        return t("console.warn");
+      case "error":
+        return t("console.error");
+    }
+  };
 
   const filter = signal<ConsoleFilter>("all");
   const search = signal("");
@@ -388,7 +414,7 @@ export function ConsoleDrawer() {
       <View class="flex-row items-center justify-between px-2.5 py-1.5 border-b border-border bg-sidebar gap-2">
         <View class="flex-row items-center gap-1">
           <Text class="text-[11px] font-bold text-foreground mr-1.5">
-            Console
+            {t("console.console")}
           </Text>
           {FILTER_OPTIONS.map((opt) => (
             <Button
@@ -408,7 +434,7 @@ export function ConsoleDrawer() {
                     : "text-muted-foreground"
                 }`}
               >
-                {opt.label}
+                {filterLabel(opt.id)}
               </Text>
             </Button>
           ))}
@@ -418,7 +444,7 @@ export function ConsoleDrawer() {
           <Input
             testID="console-search-input"
             value={search()}
-            placeholder="Filter logs…"
+            placeholder={t("console.filterLogs")}
             autoCapitalize="none"
             autoCorrect={false}
             onChange={({ value }) => search.set(value)}
@@ -426,7 +452,7 @@ export function ConsoleDrawer() {
           />
           <AppButton
             testID="console-timestamps-btn"
-            label={showTimestamps() ? "Time: On" : "Time: Off"}
+            label={showTimestamps() ? t("console.timeOn") : t("console.timeOff")}
             variant="ghost"
             size="xs"
             selected={showTimestamps()}
@@ -434,14 +460,14 @@ export function ConsoleDrawer() {
           />
           <AppButton
             testID="console-copy-btn"
-            label="Copy"
+            label={t("common.copy")}
             variant="ghost"
             size="xs"
             onPress={() => void handleCopyAll()}
           />
           <AppButton
             testID="console-clear-btn"
-            label="Clear"
+            label={t("common.clear")}
             variant="danger"
             size="xs"
             onPress={() => {
@@ -451,7 +477,7 @@ export function ConsoleDrawer() {
           />
           <Button
             testID="console-close-btn"
-            accessibilityLabel="Hide Console"
+            accessibilityLabel={t("console.hideConsole")}
             onPress={() => ws.setConsoleOpen(false)}
             class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
           >
@@ -471,8 +497,8 @@ export function ConsoleDrawer() {
       >
         <Text class="text-xs font-medium text-muted-foreground">
           {ws.consoleEntries().length === 0
-            ? "Console is empty — send a request or call console.log() in a script."
-            : "No entries match the current filter."}
+            ? t("console.consoleIsEmptySendARequest")
+            : t("console.noEntriesMatchTheCurrentFilter")}
         </Text>
       </View>
 
@@ -698,10 +724,10 @@ export function ConsoleDrawer() {
 
                   <View selectable class="flex-col gap-0.5">
                     <Text class="text-[10px] font-semibold uppercase text-muted-foreground">
-                      General
+                      {t("console.general")}
                     </Text>
                     <Text class="text-[11px] font-mono text-foreground">
-                      {`Request URL: ${netEntry()?.url ?? ""}`}
+                      {`${t("console.requestUrl")}: ${netEntry()?.url ?? ""}`}
                     </Text>
                     <Text
                       class={
@@ -710,18 +736,18 @@ export function ConsoleDrawer() {
                           : "hidden"
                       }
                     >
-                      {`Final URL: ${netEntry()?.finalUrl ?? ""}`}
+                      {`${t("console.finalUrl")}: ${netEntry()?.finalUrl ?? ""}`}
                     </Text>
                   </View>
 
                   <View selectable class="flex-col gap-0.5">
                     <Text class="text-[10px] font-semibold uppercase text-muted-foreground">
-                      {`Request Headers (${netEntry()?.requestHeaders.length ?? 0})`}
+                      {`${t("console.requestHeaders")} (${netEntry()?.requestHeaders.length ?? 0})`}
                     </Text>
                     <Text class="text-[11px] font-mono text-muted-foreground">
                       {(netEntry()?.requestHeaders ?? [])
                         .map((h) => `${h.name}: ${h.value}`)
-                        .join("\n") || "(none)"}
+                        .join("\n") || t("console.none")}
                     </Text>
                   </View>
 
@@ -730,7 +756,7 @@ export function ConsoleDrawer() {
                     class={netEntry()?.requestBody ? "flex-col gap-0.5" : "hidden"}
                   >
                     <Text class="text-[10px] font-semibold uppercase text-muted-foreground">
-                      Request Body
+                      {t("console.requestBody")}
                     </Text>
                     <Text class="text-[11px] font-mono text-foreground">
                       {netEntry()?.requestBody ?? ""}
@@ -739,12 +765,12 @@ export function ConsoleDrawer() {
 
                   <View selectable class="flex-col gap-0.5">
                     <Text class="text-[10px] font-semibold uppercase text-muted-foreground">
-                      {`Response Headers (${netEntry()?.responseHeaders.length ?? 0})`}
+                      {`${t("console.responseHeaders")} (${netEntry()?.responseHeaders.length ?? 0})`}
                     </Text>
                     <Text class="text-[11px] font-mono text-muted-foreground">
                       {(netEntry()?.responseHeaders ?? [])
                         .map((h) => `${h.name}: ${h.value}`)
-                        .join("\n") || "(none)"}
+                        .join("\n") || t("console.none")}
                     </Text>
                   </View>
 
@@ -753,7 +779,7 @@ export function ConsoleDrawer() {
                     class={netEntry()?.responseBody ? "flex-col gap-0.5" : "hidden"}
                   >
                     <Text class="text-[10px] font-semibold uppercase text-muted-foreground">
-                      Response Body
+                      {t("console.responseBody")}
                     </Text>
                     <Scroll bounces={false} class="max-h-[160px] rounded border border-border bg-card p-2">
                       <Text class="text-[11px] font-mono text-foreground">

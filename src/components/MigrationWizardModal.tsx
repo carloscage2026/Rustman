@@ -29,6 +29,7 @@ import {
   readLocalPostmanBackup,
   scanPostmanSources,
 } from "../storage/postmanMigration";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type {
   LocalPostmanBackupInfo,
@@ -160,6 +161,20 @@ function totalScannedItemCount(scan: PostmanMigrationScanResult): number {
 
 export function MigrationWizardModal() {
   const ws = useWorkspace();
+  const { t } = useI18n();
+
+  const stepLabel = (step: WizardStep): string => {
+    switch (step) {
+      case 1:
+        return t("migration.n1Source");
+      case 2:
+        return t("migration.n2Select");
+      case 3:
+        return t("migration.n3Options");
+      case 4:
+        return t("migration.n4Report");
+    }
+  };
 
   const currentStep = signal<WizardStep>(1);
   const highestStepReached = signal<WizardStep>(1);
@@ -641,7 +656,7 @@ export function MigrationWizardModal() {
       testID="migration-wizard-dialog"
       open={ws.migrationWizardOpen()}
       onClose={() => ws.closeMigrationWizard()}
-      title="Migrate from Postman"
+      title={t("migration.migrateFromPostman")}
       widthClass="w-[660px]"
     >
       {/* Stepper Header */}
@@ -693,7 +708,7 @@ export function MigrationWizardModal() {
                       : "text-muted-foreground"
                 }`}
               >
-                {item.shortLabel}
+                {stepLabel(item.step)}
               </Text>
             </Button>
           );
@@ -716,15 +731,15 @@ export function MigrationWizardModal() {
           <View class="flex-row items-center justify-between gap-2">
             <View class="flex-col gap-0.5 flex-1">
               <Text class="text-xs font-semibold text-foreground">
-                Local Postman Backups
+                {t("migration.localPostmanBackups")}
               </Text>
               <Text class="text-[11px] text-muted-foreground">
-                Automatically checks your local Postman desktop backup folder.
+                {t("migration.automaticallyChecksYourLocalPostmanDesktop")}
               </Text>
             </View>
             <AppButton
               testID="migration-rescan-local-btn"
-              label={localScanning() ? "Scanning..." : "Rescan"}
+              label={localScanning() ? t("migration.scanning") : t("migration.rescan")}
               variant="secondary"
               size="xs"
               disabled={localScanning() || loadingSource()}
@@ -853,15 +868,19 @@ export function MigrationWizardModal() {
         <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-background/60 p-3">
           <View class="flex-col gap-0.5 flex-1">
             <Text class="text-xs font-semibold text-foreground">
-              Import Export Files (.json / .zip)
+              {t("migration.importExportFilesJsonZip")}
             </Text>
             <Text class="text-[11px] text-muted-foreground">
-              Select a Postman Data Dump .zip or multiple Collection, Environment, and Globals .json files.
+              {t("migration.selectAPostmanDataDumpZip")}
             </Text>
           </View>
           <AppButton
             testID="migration-pick-files-btn"
-            label={loadingSource() ? "Reading..." : "Choose Files (.json / .zip)"}
+            label={
+              loadingSource()
+                ? t("modals.reading")
+                : t("migration.chooseFilesJsonZip")
+            }
             variant="secondary"
             size="sm"
             disabled={loadingSource()}
@@ -873,19 +892,19 @@ export function MigrationWizardModal() {
         <View class="flex-col gap-2 rounded-(--radius) border border-border bg-background/60 p-3">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-xs font-semibold text-foreground">
-              Paste Postman JSON
+              {t("migration.pastePostmanJson")}
             </Text>
             <View class="flex-row items-center gap-1.5">
               <AppButton
                 testID="migration-paste-clipboard-btn"
-                label="Paste from Clipboard"
+                label={t("migration.pasteFromClipboard")}
                 variant="secondary"
                 size="xs"
                 onPress={() => void handlePasteClipboard()}
               />
               <AppButton
                 testID="migration-scan-paste-btn"
-                label="Scan JSON →"
+                label={t("migration.scanJson")}
                 variant="primary"
                 size="xs"
                 disabled={loadingSource()}
@@ -937,7 +956,7 @@ export function MigrationWizardModal() {
         <View class="flex-row items-center justify-end gap-2 pt-1 border-t border-border">
           <AppButton
             testID="migration-cancel-btn"
-            label="Cancel"
+            label={t("common.cancel")}
             variant="ghost"
             onPress={() => ws.closeMigrationWizard()}
           />
@@ -965,14 +984,14 @@ export function MigrationWizardModal() {
           <View class="flex-row items-center gap-1.5">
             <AppButton
               testID="migration-select-all-btn"
-              label="Select All"
+              label={t("migration.selectAll")}
               variant="secondary"
               size="xs"
               onPress={handleSelectAll}
             />
             <AppButton
               testID="migration-select-none-btn"
-              label="Select None"
+              label={t("migration.selectNone")}
               variant="ghost"
               size="xs"
               onPress={handleSelectNone}
@@ -1269,13 +1288,13 @@ export function MigrationWizardModal() {
         <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border">
           <AppButton
             testID="migration-step2-back-btn"
-            label="← Back"
+            label={t("migration.back")}
             variant="ghost"
             onPress={() => goToStep(1)}
           />
           <AppButton
             testID="migration-step2-next-btn"
-            label="Next: Options →"
+            label={t("migration.nextOptions")}
             variant="primary"
             disabled={!hasAnySelected()}
             onPress={() => goToStep(3)}
@@ -1428,13 +1447,13 @@ export function MigrationWizardModal() {
         <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border">
           <AppButton
             testID="migration-step3-back-btn"
-            label="← Back"
+            label={t("migration.back")}
             variant="ghost"
             onPress={() => goToStep(2)}
           />
           <AppButton
             testID="migration-start-btn"
-            label="Start Migration"
+            label={t("migration.startMigration")}
             variant="primary"
             disabled={!hasAnySelected()}
             onPress={handleStartMigration}
@@ -1660,7 +1679,7 @@ export function MigrationWizardModal() {
         <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border">
           <AppButton
             testID="migration-again-btn"
-            label="Migrate More"
+            label={t("migration.migrateMore")}
             variant="ghost"
             onPress={() => {
               resetWizard();
@@ -1669,7 +1688,7 @@ export function MigrationWizardModal() {
           />
           <AppButton
             testID="migration-done-btn"
-            label="Done"
+            label={t("migration.done")}
             variant="primary"
             onPress={() => ws.closeMigrationWizard()}
           />

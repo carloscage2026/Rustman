@@ -8,6 +8,7 @@ import { computed, List, signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Button, Input } from "nsh/base";
 import { getSnippetsForPhase } from "../engine";
+import { useI18n } from "../i18n";
 import type { ScriptConfig, ScriptPhase } from "../types/models";
 import { AppButton } from "./ui";
 
@@ -21,6 +22,7 @@ export function ScriptEditorPanel(props: {
   placeholderPre?: string;
   placeholderPost?: string;
 }) {
+  const { t } = useI18n();
   const phase = signal<ScriptPhase>("prerequest");
 
   const hasPre = computed(() => props.scripts.preRequest.trim().length > 0);
@@ -78,7 +80,7 @@ export function ScriptEditorPanel(props: {
                   : "text-muted-foreground"
               }`}
             >
-              Pre-request
+              {t("script.text")}
             </Text>
             <View
               class={
@@ -106,7 +108,7 @@ export function ScriptEditorPanel(props: {
                   : "text-muted-foreground"
               }`}
             >
-              Post-response
+              {t("script.text2")}
             </Text>
             <View
               class={
@@ -124,7 +126,7 @@ export function ScriptEditorPanel(props: {
           </Text>
           <AppButton
             testID={`${props.testIDPrefix}-clear-btn`}
-            label="Clear"
+            label={t("common.clear")}
             variant="ghost"
             size="xs"
             disabled={!activeCode()}
@@ -163,7 +165,7 @@ export function ScriptEditorPanel(props: {
         <View class="flex-col w-[184px] rounded-(--radius) border border-border bg-muted/25">
           <View class="px-2.5 py-1.5 border-b border-border/70">
             <Text class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              Snippets
+              {t("script.snippets")}
             </Text>
           </View>
           <List

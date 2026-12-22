@@ -9,6 +9,7 @@ import { Checkbox, Input } from "nsh/base";
 import { useTesting } from "../../testing";
 import type { ScenarioSettings, TestingStore } from "../../testing";
 import { ACTIVE_ENVIRONMENT, MAX_ITERATIONS } from "../../testing";
+import { useI18n } from "../../i18n";
 import { useWorkspace } from "../../types/contracts";
 import type { WorkspaceStore } from "../../types/contracts";
 import { AppButton, DropdownMenu } from "../ui";
@@ -79,20 +80,36 @@ export function RunSettingsForm(props: {
 }) {
   const ws = useWorkspace();
   const testing = useTesting();
+  const { t } = useI18n();
   const p = () => props.testIDPrefix;
 
+  const failureOptions = () => [
+    { value: "continue", label: t("runSettings.continue") },
+    { value: "stopIteration", label: t("runSettings.stopTheIteration") },
+    { value: "stopRun", label: t("runSettings.stopTheRun") },
+  ];
+  const cookieOptions = () => [
+    { value: "isolated", label: t("runSettings.emptyCookieJar") },
+    { value: "workspace", label: t("runSettings.copyOfWorkspaceCookies") },
+  ];
+  const detailOptions = () => [
+    { value: "failed", label: t("runSettings.failedSteps") },
+    { value: "all", label: t("runSettings.allSteps") },
+    { value: "none", label: t("runSettings.none") },
+  ];
+
   const envOptions = () => [
-    { value: ACTIVE_ENVIRONMENT, label: "Active environment" },
-    { value: NO_ENVIRONMENT, label: "No environment" },
+    { value: ACTIVE_ENVIRONMENT, label: t("runSettings.activeEnvironment") },
+    { value: NO_ENVIRONMENT, label: t("runSettings.noEnvironment") },
     ...ws.environments().map((e) => ({ value: e.id, label: e.name })),
   ];
   const envValue = () => props.settings.environmentId ?? NO_ENVIRONMENT;
 
   const dataOptions = () => [
-    { value: NO_DATA_FILE, label: "No data file" },
+    { value: NO_DATA_FILE, label: t("runSettings.noDataFile") },
     ...testing.dataFiles().map((f) => ({
       value: f.id,
-      label: `${f.name} · ${f.rowCount} row${f.rowCount === 1 ? "" : "s"}`,
+      label: t(f.rowCount === 1 ? "runSettings.dataFileOptionOne" : "runSettings.dataFileOptionMany", { name: f.name, count: f.rowCount }),
     })),
   ];
   const dataValue = () => props.settings.dataFileId ?? NO_DATA_FILE;
@@ -122,7 +139,7 @@ export function RunSettingsForm(props: {
   return (
     <View testID={`${p()}-settings`} class="flex-col gap-2.5">
       <View class="flex-row items-center gap-2">
-        <FieldLabel text="Environment" />
+        <FieldLabel text={t("runSettings.environment")} />
         <DropdownMenu
           options={envOptions()}
           value={envValue()}
@@ -134,7 +151,7 @@ export function RunSettingsForm(props: {
       </View>
 
       <View class="flex-row items-center gap-2">
-        <FieldLabel text="Iterations" />
+        <FieldLabel text={t("runSettings.iterations")} />
         <Input
           testID={`${p()}-iterations`}
           value={String(props.settings.iterations)}
@@ -146,12 +163,14 @@ export function RunSettingsForm(props: {
           class="w-[90px] rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
         />
         <Text class="text-[11px] text-muted-foreground">
-          {props.settings.dataFileId ? "One data row per iteration (the last row repeats)." : `Up to ${MAX_ITERATIONS.toLocaleString("en-US")}.`}
+          {props.settings.dataFileId
+            ? t("runSettings.oneDataRowPerIterationThe")
+            : t("runSettings.upToMax", { max: MAX_ITERATIONS.toLocaleString("en-US") })}
         </Text>
       </View>
 
       <View class="flex-row items-center gap-2">
-        <FieldLabel text="Data file" />
+        <FieldLabel text={t("runSettings.dataFile")} />
         <DropdownMenu
           options={dataOptions()}
           value={dataValue()}
@@ -162,7 +181,7 @@ export function RunSettingsForm(props: {
         />
         <AppButton
           testID={`${p()}-data-import`}
-          label="Import CSV / JSON…"
+          label={t("runSettings.importCsvJson")}
           variant="ghost"
           size="xs"
           onPress={() => void importFile()}
@@ -170,7 +189,7 @@ export function RunSettingsForm(props: {
       </View>
 
       <View class="flex-row items-center gap-2">
-        <FieldLabel text="Delay (ms)" />
+        <FieldLabel text={t("runSettings.delayMs")} />
         <Input
           testID={`${p()}-delay`}
           value={String(props.settings.delayMs)}
@@ -181,13 +200,15 @@ export function RunSettingsForm(props: {
           }}
           class="w-[90px] rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
         />
-        <Text class="text-[11px] text-muted-foreground">Pause between requests.</Text>
+        <Text class="text-[11px] text-muted-foreground">
+          {t("runSettings.pauseBetweenRequests")}
+        </Text>
       </View>
 
       <View class="flex-row items-center gap-2">
-        <FieldLabel text="On failure" />
+        <FieldLabel text={t("runSettings.onFailure")} />
         <DropdownMenu
-          options={FAILURE_OPTIONS}
+          options={failureOptions()}
           value={props.settings.onFailure}
           onChange={(v) => props.onChange({ onFailure: v as ScenarioSettings["onFailure"] })}
           triggerTestID={`${p()}-on-failure`}
@@ -199,7 +220,7 @@ export function RunSettingsForm(props: {
       <View class="flex-row items-center gap-2">
         <FieldLabel text="Cookies" />
         <DropdownMenu
-          options={COOKIE_OPTIONS}
+          options={cookieOptions()}
           value={props.settings.cookieMode}
           onChange={(v) => props.onChange({ cookieMode: v as ScenarioSettings["cookieMode"] })}
           triggerTestID={`${p()}-cookies`}
@@ -209,9 +230,9 @@ export function RunSettingsForm(props: {
       </View>
 
       <View class="flex-row items-center gap-2">
-        <FieldLabel text="Save details of" />
+        <FieldLabel text={t("runSettings.saveDetailsOf")} />
         <DropdownMenu
-          options={DETAIL_OPTIONS}
+          options={detailOptions()}
           value={props.settings.saveDetails}
           onChange={(v) => props.onChange({ saveDetails: v as ScenarioSettings["saveDetails"] })}
           triggerTestID={`${p()}-details`}
@@ -221,12 +242,12 @@ export function RunSettingsForm(props: {
       </View>
 
       <View class="flex-row items-center gap-2">
-        <FieldLabel text="Variables" />
+        <FieldLabel text={t("runSettings.variables")} />
         <Checkbox
           testID={`${p()}-persist`}
           checked={props.settings.persistVariables}
           onChange={({ checked }) => props.onChange({ persistVariables: checked })}
-          accessibilityLabel="Keep variable values after the run"
+          accessibilityLabel={t("runSettings.keepVariableValuesAfterTheRun")}
           indicatorClass="w-4 h-4 rounded border border-input bg-card items-center justify-center checked:bg-primary checked:border-primary"
           indicator={
             <Text
@@ -241,7 +262,7 @@ export function RunSettingsForm(props: {
           }
         />
         <Text class="text-[11px] text-foreground">
-          Keep the run's global, collection and environment variable values
+          {t("runSettings.keepTheRunSGlobalCollection")}
         </Text>
       </View>
     </View>

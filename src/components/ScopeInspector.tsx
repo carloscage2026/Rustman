@@ -9,6 +9,7 @@
 
 import { computed, effect, List, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input, Tab, Tabs } from "nsh/base";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type {
   AuthConfig,
@@ -41,6 +42,7 @@ function findFolderWithTrail(
 
 export function ScopeInspector() {
   const ws = useWorkspace();
+  const { t } = useI18n();
   const activeTab = signal<"scripts" | "variables" | "auth">("scripts");
 
   const target = computed(() => ws.scopeInspector());
@@ -174,7 +176,7 @@ export function ScopeInspector() {
           <View class="flex-row items-center gap-2">
             <View class="rounded bg-primary/15 border border-primary/30 px-1.5 py-0.5">
               <Text class="text-[10px] font-mono font-semibold text-primary uppercase">
-                {isCollection() ? "Collection" : "Folder"}
+                {isCollection() ? t("request.collection2") : t("request.folder2")}
               </Text>
             </View>
             <Text
@@ -186,14 +188,14 @@ export function ScopeInspector() {
           </View>
           <Text class="text-[11px] text-muted-foreground">
             {isCollection()
-              ? "Scripts run first for every request in this collection. Collection variables override globals and are overridden by the active environment."
-              : "Scripts run after the parent collection/ancestor folder scripts and before child folder/request scripts."}
+              ? t("scope.scriptsRunFirstForEveryRequest")
+              : t("scope.scriptsRunAfterTheParentCollection")}
           </Text>
         </View>
 
         <AppButton
           testID="scope-inspector-back-btn"
-          label="← Back to Request"
+          label={t("common.backToRequest")}
           variant="secondary"
           size="sm"
           onPress={() => ws.closeScopeInspector()}
@@ -204,7 +206,7 @@ export function ScopeInspector() {
       <View class="flex-row items-center border-b border-border">
         <Tabs
           orientation="horizontal"
-          accessibilityLabel="Scope inspector sections"
+          accessibilityLabel={t("scope.scopeInspectorSections")}
           class="flex-row items-center gap-4"
         >
           <Tab
@@ -220,7 +222,7 @@ export function ScopeInspector() {
                   : "text-muted-foreground"
               }`}
             >
-              Scripts
+              {t("request.scripts")}
             </Text>
           </Tab>
 
@@ -235,7 +237,7 @@ export function ScopeInspector() {
                 activeTab() === "auth" ? "text-foreground" : "text-muted-foreground"
               }`}
             >
-              Auth
+              {t("request.auth")}
             </Text>
           </Tab>
 
@@ -253,7 +255,7 @@ export function ScopeInspector() {
                     : "text-muted-foreground"
                 }`}
               >
-                Variables
+                {t("scope.variables")}
               </Text>
               <View
                 class={
@@ -310,11 +312,11 @@ export function ScopeInspector() {
       >
         <View class="flex-row items-center justify-between gap-2">
           <Text class="text-[11px] text-muted-foreground">
-            Accessible via {"{{key}}"} or pm.collectionVariables.get/set/unset().
+            {t("scope.accessibleViaKeyOrPmCollectionvariables")}
           </Text>
           <AppButton
             testID="col-var-add-btn"
-            label="+ Add Variable"
+            label={t("sidebar.envs.addVariable")}
             variant="secondary"
             size="xs"
             onPress={addCollectionVar}
@@ -324,10 +326,10 @@ export function ScopeInspector() {
         <View class="flex-row items-center border-b border-border pb-1.5 px-1 gap-2">
           <View class="w-6" />
           <Text class="flex-1 text-[11px] font-semibold uppercase text-muted-foreground">
-            Variable
+            {t("topbar.variable")}
           </Text>
           <Text class="flex-1 text-[11px] font-semibold uppercase text-muted-foreground">
-            Value
+            {t("common.value")}
           </Text>
           <View class="w-12" />
           <View class="w-7" />
@@ -342,7 +344,7 @@ export function ScopeInspector() {
           }
         >
           <Text class="text-xs text-muted-foreground">
-            No collection variables defined yet. Click + Add Variable to create one.
+            {t("scope.noCollectionVariablesDefinedYetClick")}
           </Text>
         </View>
 

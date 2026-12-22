@@ -14,6 +14,7 @@
 import { computed, effect, List, Overlay, signal, Text, untracked, View } from "nsh";
 import type { JSX, ViewRef } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type { HttpMethod, KeyValueRow } from "../types/models";
 import { createKeyValueRow } from "../types/models";
@@ -279,6 +280,7 @@ export function DropdownMenu(props: {
   popupClass?: string;
   align?: "start" | "center" | "end";
 }) {
+  const { t } = useI18n();
   const open = signal(false);
   const triggerRef = signal<ViewRef | null>(null);
   const slotIndices = useGrowOnlySlots(() => props.options.length, 8);
@@ -291,7 +293,7 @@ export function DropdownMenu(props: {
       <Button
         testID={props.triggerTestID}
         accessibilityLabel={
-          selectedOption()?.label ?? props.placeholder ?? "Select option"
+          selectedOption()?.label ?? props.placeholder ?? t("common.selectOption")
         }
         expanded={open()}
         hasPopup
@@ -301,7 +303,7 @@ export function DropdownMenu(props: {
         <Text
           class={`text-xs font-medium ${selectedOption()?.labelClass ?? props.triggerLabelClass ?? "text-foreground"}`}
         >
-          {selectedOption()?.label ?? props.placeholder ?? "Select"}
+          {selectedOption()?.label ?? props.placeholder ?? t("common.select")}
         </Text>
         <Text class="text-[10px] text-muted-foreground">▾</Text>
       </Button>
@@ -385,6 +387,7 @@ export function ModalDialog(props: {
   widthClass?: string;
   children?: JSX.Element;
 }) {
+  const { t } = useI18n();
   return (
     <Overlay
       onCancel={() => {
@@ -406,7 +409,7 @@ export function ModalDialog(props: {
           <Text class="text-sm font-semibold text-foreground">{props.title}</Text>
           <Button
             testID={props.testID ? `${props.testID}-close` : undefined}
-            accessibilityLabel="Close dialog"
+            accessibilityLabel={t("common.closeDialog")}
             onPress={props.onClose}
             class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
           >
@@ -432,6 +435,8 @@ export function KeyValueTable(props: {
   testIDPrefix?: string;
   emptyHint?: string;
 }) {
+  const { t } = useI18n();
+
   function updateRow(id: string, patch: Partial<KeyValueRow>) {
     props.onChange(
       props.rows.map((r) => (r.id === id ? { ...r, ...patch } : r)),
@@ -452,17 +457,17 @@ export function KeyValueTable(props: {
       <View class="flex-row items-center border-b border-border pb-1.5 px-1 gap-2">
         <View class="w-6" />
         <Text class="flex-1 text-[11px] font-semibold text-muted-foreground uppercase">
-          Key
+          {t("common.key")}
         </Text>
         <Text class="flex-1 text-[11px] font-semibold text-muted-foreground uppercase">
-          Value
+          {t("common.value")}
         </Text>
         <View class="w-7" />
       </View>
 
       <View class={props.rows.length === 0 ? "flex-1 py-4 px-2" : "hidden"}>
         <Text class="text-xs text-muted-foreground">
-          {props.emptyHint ?? "No entries yet. Click + Add Row below."}
+          {props.emptyHint ?? t("common.noEntriesHint")}
         </Text>
       </View>
 
@@ -507,7 +512,7 @@ export function KeyValueTable(props: {
                   : undefined
               }
               value={row().key}
-              placeholder={props.keyPlaceholder ?? "Key"}
+              placeholder={props.keyPlaceholder ?? t("common.key")}
               autoCapitalize="none"
               autoCorrect={false}
               onChange={({ value }) => updateRow(row().id, { key: value })}
@@ -520,7 +525,7 @@ export function KeyValueTable(props: {
                   : undefined
               }
               value={row().value}
-              placeholder={props.valuePlaceholder ?? "Value"}
+              placeholder={props.valuePlaceholder ?? t("common.value")}
               autoCapitalize="none"
               autoCorrect={false}
               onChange={({ value }) => updateRow(row().id, { value: value })}
@@ -532,7 +537,7 @@ export function KeyValueTable(props: {
                   ? `${props.testIDPrefix}-del-${index()}`
                   : undefined
               }
-              accessibilityLabel="Delete row"
+              accessibilityLabel={t("common.deleteRow")}
               onPress={() => removeRow(row().id)}
               class="w-7 h-7 items-center justify-center rounded hover:bg-destructive/20"
             >
@@ -545,7 +550,7 @@ export function KeyValueTable(props: {
       <View class="flex-row items-center pt-1">
         <AppButton
           testID={props.testIDPrefix ? `${props.testIDPrefix}-add` : undefined}
-          label={props.addLabel ?? "+ Add Row"}
+          label={props.addLabel ?? t("common.addRow")}
           variant="secondary"
           size="xs"
           onPress={addRow}
@@ -579,6 +584,7 @@ export function EmptyState(props: {
 
 export function ToastBanner() {
   const ws = useWorkspace();
+  const { t } = useI18n();
   const current = () => ws.toast();
 
   return (
@@ -605,7 +611,7 @@ export function ToastBanner() {
           {current()?.text ?? ""}
         </Text>
         <Button
-          accessibilityLabel="Dismiss notification"
+          accessibilityLabel={t("common.dismissNotification")}
           onPress={() => ws.dismissToast()}
           class="px-1 py-0.5 rounded hover:bg-accent"
         >

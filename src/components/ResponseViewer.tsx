@@ -20,6 +20,7 @@ import {
   interpolateString,
   upsertCookieRows,
 } from "../engine";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type { HttpTimingBreakdown, RequestErrorKind } from "../types/models";
 import { createKeyValueRow } from "../types/models";
@@ -123,7 +124,46 @@ function responseFilename(contentType: string, timestamp: number): string {
 
 export function ResponseViewer() {
   const ws = useWorkspace();
+  const { t } = useI18n();
   const tab = () => ws.activeTab();
+
+  const timingLabel = (key: string): string => {
+    switch (key) {
+      case "dns":
+        return "DNS";
+      case "connect":
+        return t("response.connect");
+      case "ttfb":
+        return t("response.waiting");
+      case "download":
+        return t("response.download");
+      case "protocol":
+        return t("response.protocol");
+      case "received":
+        return t("response.received");
+      case "redirects":
+        return t("response.redirects");
+      default:
+        return key;
+    }
+  };
+
+  const localizedErrorKind = (kind: RequestErrorKind | undefined): string => {
+    switch (kind) {
+      case "timeout":
+        return t("response.requestTimedOut");
+      case "aborted":
+        return t("response.requestCancelled");
+      case "invalid_url":
+        return t("response.invalidUrl");
+      case "network":
+        return t("response.networkError");
+      case "skipped":
+        return t("response.requestSkipped");
+      default:
+        return t("response.requestFailed");
+    }
+  };
   // `activeTab()` is a new object on every draft edit; memoizing the response
   // keeps the body documents and derived state from re-running unless the
   // response itself changed.
@@ -579,7 +619,7 @@ export function ResponseViewer() {
           {/* Static label when empty/loading/error */}
           <View class={!hasResponse() ? "pb-2" : "hidden"}>
             <Text class="text-xs font-semibold text-muted-foreground uppercase">
-              Response
+              {t("response.response")}
             </Text>
           </View>
 
@@ -587,7 +627,7 @@ export function ResponseViewer() {
           <View class={hasResponse() ? "flex-row items-center" : "hidden"}>
             <Tabs
               orientation="horizontal"
-              accessibilityLabel="Response views"
+              accessibilityLabel={t("response.responseViews")}
               class="flex-row items-center gap-4"
             >
               <Tab
@@ -603,7 +643,7 @@ export function ResponseViewer() {
                       : "text-muted-foreground"
                   }`}
                 >
-                  Pretty
+                  {t("response.pretty")}
                 </Text>
               </Tab>
 
@@ -620,7 +660,7 @@ export function ResponseViewer() {
                       : "text-muted-foreground"
                   }`}
                 >
-                  Raw
+                  {t("response.raw")}
                 </Text>
               </Tab>
 
@@ -637,7 +677,7 @@ export function ResponseViewer() {
                       : "text-muted-foreground"
                   }`}
                 >
-                  Headers
+                  {t("response.headers")}
                 </Text>
                 <View
                   testID="res-tab-headers-badge"
@@ -695,7 +735,7 @@ export function ResponseViewer() {
                       : "text-muted-foreground"
                   }`}
                 >
-                  Test Results
+                  {t("response.testResults")}
                 </Text>
                 <View
                   testID="res-tab-tests-badge"
@@ -738,7 +778,7 @@ export function ResponseViewer() {
             }
           >
             <Text class="font-mono text-[10px] font-semibold text-sky-400">
-              Redirected
+              {t("response.redirected")}
             </Text>
           </View>
 
@@ -767,7 +807,7 @@ export function ResponseViewer() {
 
           <AppButton
             testID="res-meta-timing-btn"
-            label={timingOpen() ? "Hide Timing" : "Timing"}
+            label={timingOpen() ? t("response.hideTiming") : t("response.timing")}
             variant="ghost"
             size="xs"
             class={timings() ? "" : "hidden"}
@@ -788,7 +828,9 @@ export function ResponseViewer() {
       >
         {TIMING_FIELDS.map((field) => (
           <View class="flex-row items-center gap-1 rounded border border-border bg-muted/40 px-2 py-0.5">
-            <Text class="text-[10px] uppercase text-muted-foreground">{field.label}</Text>
+            <Text class="text-[10px] uppercase text-muted-foreground">
+              {timingLabel(field.key)}
+            </Text>
             <Text
               testID={`res-timing-${field.key}`}
               class="font-mono text-[11px] text-foreground"
@@ -851,14 +893,14 @@ export function ResponseViewer() {
             >
               <AppButton
                 testID="res-fold-all-btn"
-                label="Fold All"
+                label={t("response.foldAll")}
                 variant="ghost"
                 size="xs"
                 onPress={handleFoldAll}
               />
               <AppButton
                 testID="res-unfold-all-btn"
-                label="Unfold All"
+                label={t("response.unfoldAll")}
                 variant="ghost"
                 size="xs"
                 disabled={activeViewState().foldedLines.length === 0}
@@ -869,8 +911,8 @@ export function ResponseViewer() {
               testID="res-search-toggle-btn"
               label={
                 activeViewState().searchOpen && activeViewState().searchQuery
-                  ? `Search (${searchState().count})`
-                  : "Search"
+                  ? t("response.searchV0", { v0: searchState().count })
+                  : t("response.search")
               }
               variant="ghost"
               size="xs"
@@ -882,7 +924,7 @@ export function ResponseViewer() {
           <View class={isBodyTab() ? "flex-row items-center gap-1.5" : "hidden"}>
             <AppButton
               testID="res-wordwrap-btn"
-              label={ws.responseWordWrap() ? "Wrap: On" : "Wrap: Off"}
+              label={ws.responseWordWrap() ? t("response.wrapOn") : t("response.wrapOff")}
               variant="ghost"
               size="xs"
               selected={ws.responseWordWrap()}
@@ -890,7 +932,7 @@ export function ResponseViewer() {
             />
             <AppButton
               testID="res-copy-body-btn"
-              label="Copy Body"
+              label={t("response.copyBody")}
               variant="secondary"
               size="xs"
               onPress={() => void handleCopyBody()}
@@ -906,7 +948,7 @@ export function ResponseViewer() {
           >
             <AppButton
               testID="res-copy-headers-btn"
-              label="Copy Headers"
+              label={t("response.copyHeaders")}
               variant="secondary"
               size="xs"
               onPress={() => void handleCopyHeaders()}
@@ -922,7 +964,7 @@ export function ResponseViewer() {
           >
             <AppButton
               testID="res-apply-cookies-btn"
-              label="Use in Request"
+              label={t("response.useInRequest")}
               variant="secondary"
               size="xs"
               onPress={handleApplyCookiesToRequest}
@@ -934,12 +976,12 @@ export function ResponseViewer() {
       {/* State 1: Loading */}
       <Visible when={tab().loading} testID="res-state-loading">
         <EmptyState
-          title="Sending request…"
+          title={t("response.sendingRequest")}
           subtitle={activeRequestPreview()}
           action={
             <AppButton
               testID="res-cancel-btn"
-              label="Cancel Request"
+              label={t("response.cancelRequest")}
               variant="danger"
               size="sm"
               onPress={() => ws.cancelActiveRequest()}
@@ -957,7 +999,7 @@ export function ResponseViewer() {
         <View class="flex-col w-full max-w-[540px] rounded-(--radius) border border-destructive/40 bg-destructive/10 p-4 gap-2">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-xs font-bold text-rose-400 uppercase">
-              {errorKindLabel(err()?.kind)}
+              {localizedErrorKind(err()?.kind)}
             </Text>
             <Text class="text-[11px] font-mono text-muted-foreground">
               {formatDuration(err()?.elapsedMs ?? 0)}
@@ -979,7 +1021,7 @@ export function ResponseViewer() {
             }
           >
             <Text class="text-[10px] font-semibold uppercase text-amber-400">
-              {`${scriptErrors().length} script error${scriptErrors().length === 1 ? "" : "s"} occurred`}
+              {t(scriptErrors().length === 1 ? "response.scriptErrorOne" : "response.scriptErrorMany", { count: scriptErrors().length })}
             </Text>
             <Text class="text-[11px] font-mono text-foreground">
               {scriptErrors()[0]?.message ?? ""}
@@ -988,7 +1030,7 @@ export function ResponseViewer() {
           <View class="flex-row items-center gap-2 pt-1">
             <AppButton
               testID="res-retry-btn"
-              label="Retry Request"
+              label={t("response.retryRequest")}
               variant="primary"
               size="xs"
               onPress={() => void ws.sendActiveRequest()}
@@ -996,7 +1038,7 @@ export function ResponseViewer() {
             <View class={scriptErrors().length > 0 ? "" : "hidden"}>
               <AppButton
                 testID="res-error-open-console-btn"
-                label="Open Console"
+                label={t("response.openConsole")}
                 variant="secondary"
                 size="xs"
                 onPress={() => ws.setConsoleOpen(true)}
@@ -1012,23 +1054,23 @@ export function ResponseViewer() {
         testID="res-state-empty"
       >
         <EmptyState
-          title="Ready to send"
-          subtitle="Enter a URL above and click Send (or press Cmd+Enter) to inspect the response."
+          title={t("response.readyToSend")}
+          subtitle={t("response.enterAUrlAboveAndClick")}
           action={
             <View class="flex-row items-center gap-3">
               <View class="rounded border border-border bg-muted/50 px-2 py-0.5">
                 <Text class="text-[11px] font-mono text-muted-foreground">
-                  Cmd+Enter Send
+                  {t("response.cmdEnterSend")}
                 </Text>
               </View>
               <View class="rounded border border-border bg-muted/50 px-2 py-0.5">
                 <Text class="text-[11px] font-mono text-muted-foreground">
-                  Cmd+S Save
+                  {t("response.cmdSSave")}
                 </Text>
               </View>
               <View class="rounded border border-border bg-muted/50 px-2 py-0.5">
                 <Text class="text-[11px] font-mono text-muted-foreground">
-                  Cmd+T New Tab
+                  {t("response.cmdTNewTab")}
                 </Text>
               </View>
             </View>
@@ -1072,22 +1114,22 @@ export function ResponseViewer() {
           >
             <View class="flex-col max-w-[520px] items-center gap-2 rounded-(--radius) border border-border bg-muted/30 p-4">
               <Text class="text-xs font-semibold text-foreground text-center">
-                {`This response is ${formatByteSize(resp()?.sizeBytes ?? 0)}, too large to format.`}
+                {t("response.thisResponseIsSizeTooLarge", { size: formatByteSize(resp()?.sizeBytes ?? 0) })}
               </Text>
               <Text class="text-[11px] text-muted-foreground text-center">
-                {`Pretty view is limited to ${formatByteSize(MAX_PRETTY_BODY_BYTES)}. Use Raw, or save the body to a file and open it in an editor.`}
+                {t("response.prettyViewIsLimitedToSize", { size: formatByteSize(MAX_PRETTY_BODY_BYTES) })}
               </Text>
               <View class="flex-row items-center gap-2 pt-1">
                 <AppButton
                   testID="res-too-large-raw-btn"
-                  label="View Raw"
+                  label={t("response.viewRaw")}
                   variant="secondary"
                   size="xs"
                   onPress={() => ws.setActiveResponseSubTab("raw")}
                 />
                 <AppButton
                   testID="res-too-large-save-btn"
-                  label="Save to File"
+                  label={t("response.saveToFile")}
                   variant="primary"
                   size="xs"
                   onPress={() => void handleSaveBodyToFile()}
@@ -1102,7 +1144,7 @@ export function ResponseViewer() {
             class="flex-1 items-center justify-center p-4"
           >
             <Text class="text-xs text-muted-foreground">
-              {`Formatting ${formatByteSize(resp()?.sizeBytes ?? 0)}…`}
+              {t("response.formattingSize", { size: formatByteSize(resp()?.sizeBytes ?? 0) })}
             </Text>
           </Visible>
 
@@ -1252,17 +1294,17 @@ export function ResponseViewer() {
         >
           <View class="flex-row items-center border-b border-border bg-muted/40 px-3 py-1.5 gap-3">
             <Text class="w-[220px] text-[11px] font-semibold text-muted-foreground uppercase">
-              Header
+              {t("response.header")}
             </Text>
             <Text class="flex-1 text-[11px] font-semibold text-muted-foreground uppercase">
-              Value
+              {t("common.value")}
             </Text>
             <View class="w-12" />
           </View>
 
           <View class={headersList().length === 0 ? "p-4" : "hidden"}>
             <Text class="text-xs text-muted-foreground">
-              No response headers returned.
+              {t("response.noResponseHeadersReturned")}
             </Text>
           </View>
 
@@ -1298,7 +1340,7 @@ export function ResponseViewer() {
                   class="w-12 py-0.5 items-center justify-center rounded hover:bg-accent"
                 >
                   <Text class="text-[10px] font-medium text-muted-foreground">
-                    Copy
+                    {t("common.copy")}
                   </Text>
                 </Button>
               </View>
@@ -1314,25 +1356,25 @@ export function ResponseViewer() {
         >
           <View class="flex-row items-center border-b border-border bg-muted/40 px-3 py-1.5 gap-2">
             <Text class="w-[140px] text-[11px] font-semibold text-muted-foreground uppercase">
-              Name
+              {t("common.name")}
             </Text>
             <Text class="flex-1 text-[11px] font-semibold text-muted-foreground uppercase">
-              Value
+              {t("common.value")}
             </Text>
             <Text class="w-[110px] text-[11px] font-semibold text-muted-foreground uppercase">
-              Domain / Path
+              {t("response.domainPath")}
             </Text>
             <Text class="w-[195px] text-[11px] font-semibold text-muted-foreground uppercase">
-              Expires / Max-Age
+              {t("response.expires")}
             </Text>
             <Text class="w-[180px] text-[11px] font-semibold text-muted-foreground uppercase">
-              Flags
+              {t("response.flags")}
             </Text>
           </View>
 
           <View class={cookiesList().length === 0 ? "p-4" : "hidden"}>
             <Text class="text-xs text-muted-foreground">
-              No Set-Cookie headers were returned by this response.
+              {t("response.noHeadersWereReturnedByThis")}
             </Text>
           </View>
 

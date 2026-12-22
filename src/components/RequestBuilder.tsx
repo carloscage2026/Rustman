@@ -24,6 +24,7 @@ import {
 import { AUTH_TYPE_OPTIONS, resolveEffectiveAuth } from "../engine/auth";
 import { resolveRequestScopeChain } from "../engine/collectionTree";
 import { syncPathVariables } from "../engine/url";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type {
   ApiKeyLocation,
@@ -121,8 +122,29 @@ function upsertHeaderRows(
 
 export function RequestBuilder() {
   const ws = useWorkspace();
+  const { t } = useI18n();
   const bodyJsonError = signal("");
   const rawCookieInput = signal("");
+
+  const rawLangOptions = () => [
+    { value: "json", label: "JSON" },
+    { value: "text", label: t("request.text") },
+    { value: "xml", label: "XML" },
+    { value: "html", label: "HTML" },
+  ];
+
+  const bodyModeLabel = (mode: BodyMode): string => {
+    switch (mode) {
+      case "none":
+        return t("common.none");
+      case "raw":
+        return t("request.raw");
+      case "urlencoded":
+        return "x-www-form-urlencoded";
+      case "formdata":
+        return "form-data";
+    }
+  };
 
   const tab = () => ws.activeTab();
   const draft = () => tab().draft;
@@ -200,9 +222,12 @@ export function RequestBuilder() {
 
   const inheritedAuthSummary = computed(() => {
     const { auth, source } = effectiveAuth();
-    if (source.kind === "none") return "No folder or collection sets auth, so none is sent.";
+    if (source.kind === "none") {
+      return t("request.noFolderOrCollectionSetsAuth");
+    }
     const label = AUTH_TYPE_OPTIONS.find((o) => o.value === auth.type)?.label ?? auth.type;
-    return `${label} from ${source.kind} "${source.name}"`;
+    const scopeName = source.kind === "collection" ? t("request.collection") : t("request.folder");
+    return t("request.inheritedAuthSummary", { label, scope: scopeName, name: source.name });
   });
 
   const authBadgeText = computed(() => {
@@ -312,7 +337,7 @@ export function RequestBuilder() {
     if (method !== "GET" && method !== "HEAD" && body.mode !== "none") {
       hints.push("Content-Type");
     }
-    return hints.length > 0 ? `Auto: ${hints.join(", ")}` : "";
+    return hints.length > 0 ? t("request.autoHints", { hints: hints.join(", ") }) : "";
   });
 
   const rawBodyPlaceholder = computed(() => {
@@ -324,7 +349,7 @@ export function RequestBuilder() {
       case "html":
         return "<!doctype html>\n<html><body></body></html>";
       default:
-        return "Enter raw text body…";
+        return t("request.enterRawTextBody");
     }
   });
 
@@ -501,7 +526,7 @@ export function RequestBuilder() {
     const content = ws.exportActiveRequestAsCurl();
     const slug = slugifyFilename(draft().name || "request");
     ws.openExportModal({
-      title: "Export Request as cURL",
+      title: t("topbar.exportCurlTitle"),
       format: "curl",
       content,
       suggestedFilename: `${slug}.sh`,
@@ -596,7 +621,7 @@ export function RequestBuilder() {
         {/* Single persistent Send/Cancel button (macOS-13-safe: never unmounts) */}
         <AppButton
           testID="request-send-btn"
-          label={tab().loading ? "Cancel" : "Send"}
+          label={tab().loading ? t("common.cancel") : t("request.send")}
           variant={tab().loading ? "danger" : "primary"}
           size="md"
           onPress={() => {
@@ -609,7 +634,7 @@ export function RequestBuilder() {
         />
         <AppButton
           testID="request-save-btn"
-          label="Save"
+          label={t("common.save")}
           variant="secondary"
           size="md"
           onPress={() => ws.saveActiveTab()}
@@ -619,7 +644,7 @@ export function RequestBuilder() {
           label="cURL"
           variant="ghost"
           size="md"
-          accessibilityLabel="Export request as cURL"
+          accessibilityLabel={t("topbar.exportCurlTitle")}
           onPress={handleExportCurl}
         />
       </View>
@@ -649,8 +674,8 @@ export function RequestBuilder() {
             }`}
           >
             {unresolvedUrlVars().length > 0
-              ? `Unresolved: ${unresolvedUrlVars().join(", ")}`
-              : "Resolved"}
+              ? t("request.unresolvedVars", { vars: unresolvedUrlVars().join(", ") })
+              : t("request.resolved")}
           </Text>
         </View>
         <Text
@@ -665,7 +690,7 @@ export function RequestBuilder() {
       <View class="flex-row items-center justify-between border-b border-border gap-2">
         <Tabs
           orientation="horizontal"
-          accessibilityLabel="Request sections"
+          accessibilityLabel={t("request.requestSections")}
           class="flex-row items-center gap-4"
         >
           <Tab
@@ -681,7 +706,7 @@ export function RequestBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Params
+              {t("request.params")}
             </Text>
             <View
               testID="req-tab-params-badge"
@@ -710,7 +735,7 @@ export function RequestBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Auth
+              {t("request.auth")}
             </Text>
             <View
               testID="req-tab-auth-badge"
@@ -739,7 +764,7 @@ export function RequestBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Headers
+              {t("request.headers")}
             </Text>
             <View
               testID="req-tab-headers-badge"
@@ -797,7 +822,7 @@ export function RequestBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Body
+              {t("request.body")}
             </Text>
             <View
               testID="req-tab-body-badge"
@@ -826,7 +851,7 @@ export function RequestBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Scripts
+              {t("request.scripts")}
             </Text>
             <View
               testID="req-tab-scripts-badge"
@@ -855,7 +880,7 @@ export function RequestBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Assertions
+              {t("request.assertions")}
             </Text>
             <View
               testID="req-tab-assertions-badge"
@@ -880,7 +905,7 @@ export function RequestBuilder() {
                   : "text-muted-foreground"
               }`}
             >
-              Settings
+              {t("topbar.settings")}
             </Text>
             <Text
               class={
@@ -897,7 +922,7 @@ export function RequestBuilder() {
         <Input
           testID="request-name-input"
           value={draft().name}
-          placeholder="Untitled Request"
+          placeholder={t("tab.untitledRequest")}
           onChange={({ value }) =>
             ws.updateActiveDraft((d) => ({ ...d, name: value }))
           }
@@ -914,7 +939,7 @@ export function RequestBuilder() {
             class={pathVariableRows().length > 0 ? "flex-col gap-1.5 pb-2 mb-1 border-b border-border" : "hidden"}
           >
             <Text class="text-[11px] font-semibold uppercase text-muted-foreground">
-              Path Variables
+              {t("request.pathVariables")}
             </Text>
             <List
               bounces={false}
@@ -932,7 +957,7 @@ export function RequestBuilder() {
                   <Input
                     testID={`path-var-value-${index()}`}
                     value={row().value}
-                    placeholder="Value (supports {{variables}})"
+                    placeholder={t("request.valueSupportsVariables")}
                     autoCapitalize="none"
                     autoCorrect={false}
                     onChange={({ value }) => setPathVariable(row().key, { value })}
@@ -941,7 +966,7 @@ export function RequestBuilder() {
                   <Input
                     testID={`path-var-desc-${index()}`}
                     value={row().description ?? ""}
-                    placeholder="Description"
+                    placeholder={t("common.description")}
                     onChange={({ value }) => setPathVariable(row().key, { description: value })}
                     class="w-[200px] rounded border border-input bg-card px-2 py-1 text-xs text-muted-foreground"
                   />
@@ -952,11 +977,11 @@ export function RequestBuilder() {
           <KeyValueTable
             rows={draft().params}
             onChange={(rows) => ws.setActiveParams(rows)}
-            keyPlaceholder="Parameter"
-            valuePlaceholder="Value"
-            addLabel="+ Add Param"
+            keyPlaceholder={t("request.parameter")}
+            valuePlaceholder={t("common.value")}
+            addLabel={t("request.addParam")}
             testIDPrefix="params"
-            emptyHint="Query parameters sync automatically with the URL bar above."
+            emptyHint={t("request.queryParametersSyncAutomaticallyWithThe")}
           />
         </Visible>
 
@@ -983,7 +1008,9 @@ export function RequestBuilder() {
         >
           <View class="flex-row items-center justify-between gap-2 pb-1">
             <View class="flex-row items-center gap-1.5">
-              <Text class="text-[11px] text-muted-foreground">Presets:</Text>
+              <Text class="text-[11px] text-muted-foreground">
+                {t("request.presets")}
+              </Text>
               <AppButton
                 testID="header-preset-json"
                 label="JSON"
@@ -1043,11 +1070,11 @@ export function RequestBuilder() {
             onChange={(rows) =>
               ws.updateActiveDraft((d) => ({ ...d, headers: rows }))
             }
-            keyPlaceholder="Header"
-            valuePlaceholder="Value"
-            addLabel="+ Add Header"
+            keyPlaceholder={t("request.header")}
+            valuePlaceholder={t("common.value")}
+            addLabel={t("request.addHeader")}
             testIDPrefix="headers"
-            emptyHint="Add custom HTTP headers or apply a quick preset above."
+            emptyHint={t("request.addCustomHttpHeadersOrApply")}
           />
         </Visible>
 
@@ -1061,7 +1088,7 @@ export function RequestBuilder() {
             <Input
               testID="cookies-raw-input"
               value={rawCookieInput()}
-              placeholder="Paste raw Cookie header (e.g. session=abc; theme=dark)"
+              placeholder={t("request.pasteRawCookieHeaderEG")}
               autoCapitalize="none"
               autoCorrect={false}
               submitBehavior="submit"
@@ -1071,7 +1098,7 @@ export function RequestBuilder() {
             />
             <AppButton
               testID="cookies-raw-parse-btn"
-              label="Parse"
+              label={t("request.parse")}
               variant="secondary"
               size="xs"
               onPress={handleParseRawCookies}
@@ -1081,7 +1108,7 @@ export function RequestBuilder() {
             >
               <AppButton
                 testID="cookies-clear-btn"
-                label="Clear All"
+                label={t("request.clearAll")}
                 variant="ghost"
                 size="xs"
                 onPress={handleClearAllCookies}
@@ -1113,11 +1140,11 @@ export function RequestBuilder() {
             onChange={(rows) =>
               ws.updateActiveDraft((d) => ({ ...d, cookies: rows }))
             }
-            keyPlaceholder="Cookie Name"
-            valuePlaceholder="Cookie Value"
-            addLabel="+ Add Cookie"
+            keyPlaceholder={t("request.cookieName")}
+            valuePlaceholder={t("request.cookieValue")}
+            addLabel={t("request.addCookie")}
             testIDPrefix="cookies"
-            emptyHint="Add request cookies below or paste a raw Cookie header string above. Supports {{variable}} interpolation."
+            emptyHint={t("request.addRequestCookiesBelowOrPaste")}
           />
         </Visible>
 
@@ -1151,7 +1178,7 @@ export function RequestBuilder() {
                         : "text-muted-foreground"
                     }`}
                   >
-                    {m.label}
+                    {bodyModeLabel(m.value)}
                   </Text>
                 </Button>
               ))}
@@ -1167,7 +1194,7 @@ export function RequestBuilder() {
               <DropdownMenu
                 triggerTestID="body-raw-lang-select"
                 optionTestIDPrefix="body-raw-lang-opt"
-                options={RAW_LANG_OPTIONS}
+                options={rawLangOptions()}
                 value={draft().body.rawLanguage}
                 onChange={(lang) => {
                   bodyJsonError.set("");
@@ -1185,14 +1212,18 @@ export function RequestBuilder() {
               >
                 <AppButton
                   testID="body-beautify-btn"
-                  label={bodyFormatBusy() ? "Formatting…" : "Beautify"}
+                  label={
+                    bodyFormatBusy()
+                      ? t("request.formatting")
+                      : t("request.beautify")
+                  }
                   variant="secondary"
                   size="xs"
                   onPress={handleBeautifyJson}
                 />
                 <AppButton
                   testID="body-minify-btn"
-                  label="Minify"
+                  label={t("request.minify")}
                   variant="secondary"
                   size="xs"
                   onPress={handleMinifyJson}
@@ -1200,7 +1231,7 @@ export function RequestBuilder() {
               </View>
               <AppButton
                 testID="body-load-file-btn"
-                label="Load File…"
+                label={t("request.loadFile")}
                 variant="ghost"
                 size="xs"
                 onPress={() => void handleLoadBodyFromFile()}
@@ -1218,7 +1249,7 @@ export function RequestBuilder() {
             }
           >
             <Text class="text-[11px] text-amber-400">
-              GET and HEAD requests ignore the body when executed over HTTP.
+              {t("request.getAndHeadRequestsIgnoreThe")}
             </Text>
           </View>
 
@@ -1248,7 +1279,7 @@ export function RequestBuilder() {
               class="flex-1 items-center justify-center rounded border border-border/60 bg-muted/20 p-4"
             >
               <Text class="text-xs text-muted-foreground">
-                This request does not have a body.
+                {t("request.thisRequestDoesNotHaveA")}
               </Text>
             </Visible>
 
@@ -1263,18 +1294,18 @@ export function RequestBuilder() {
               >
                 <View class="flex-row items-center justify-between gap-2 rounded border border-sky-500/30 bg-sky-500/10 px-2.5 py-1">
                   <Text class="flex-1 text-[11px] text-foreground">
-                    {`Large body (${formatByteSize(draft().body.raw.length)}): shown read-only so the app stays responsive.`}
+                    {t("request.largeBodySizeShownSoThe", { size: formatByteSize(draft().body.raw.length) })}
                   </Text>
                   <AppButton
                     testID="body-large-edit-btn"
-                    label="Edit Anyway"
+                    label={t("request.editAnyway")}
                     variant="ghost"
                     size="xs"
                     onPress={handleEditLargeBody}
                   />
                   <AppButton
                     testID="body-large-clear-btn"
-                    label="Clear"
+                    label={t("common.clear")}
                     variant="ghost"
                     size="xs"
                     onPress={() => updateBody({ raw: "" })}
@@ -1322,11 +1353,11 @@ export function RequestBuilder() {
               <KeyValueTable
                 rows={draft().body.urlencoded}
                 onChange={(rows) => updateBody({ urlencoded: rows })}
-                keyPlaceholder="Field"
-                valuePlaceholder="Value"
-                addLabel="+ Add Field"
+                keyPlaceholder={t("request.field")}
+                valuePlaceholder={t("common.value")}
+                addLabel={t("request.addField")}
                 testIDPrefix="body-urlencoded"
-                emptyHint="Sent as application/x-www-form-urlencoded key-value pairs."
+                emptyHint={t("request.sentAsApplicationPairs")}
               />
             </Visible>
 
@@ -1339,13 +1370,13 @@ export function RequestBuilder() {
               <View class="flex-row items-center border-b border-border pb-1.5 px-1 gap-2">
                 <View class="w-6" />
                 <Text class="flex-1 text-[11px] font-semibold text-muted-foreground uppercase">
-                  Key
+                  {t("common.key")}
                 </Text>
                 <Text class="w-[62px] text-[11px] font-semibold text-muted-foreground uppercase">
-                  Type
+                  {t("request.type")}
                 </Text>
                 <Text class="flex-1 text-[11px] font-semibold text-muted-foreground uppercase">
-                  Value / File
+                  {t("request.valueFile")}
                 </Text>
                 <View class="w-7" />
               </View>
@@ -1358,7 +1389,7 @@ export function RequestBuilder() {
                 }
               >
                 <Text class="text-xs text-muted-foreground">
-                  No multipart form-data fields yet. Add a text or file field below.
+                  {t("request.noMultipartFieldsYetAddA")}
                 </Text>
               </View>
 
@@ -1417,7 +1448,7 @@ export function RequestBuilder() {
                       class="w-[62px] rounded border border-border bg-secondary hover:bg-accent px-2 py-1 items-center justify-center"
                     >
                       <Text class="text-[11px] font-mono font-medium text-secondary-foreground">
-                        {row().type === "file" ? "File" : "Text"}
+                        {row().type === "file" ? t("request.file") : t("request.text2")}
                       </Text>
                     </Button>
 
@@ -1431,7 +1462,7 @@ export function RequestBuilder() {
                         <Input
                           testID={`formdata-value-${index()}`}
                           value={row().value}
-                          placeholder="Value"
+                          placeholder={t("common.value")}
                           autoCapitalize="none"
                           autoCorrect={false}
                           onChange={({ value }) =>
@@ -1450,7 +1481,7 @@ export function RequestBuilder() {
                       >
                         <AppButton
                           testID={`formdata-pick-${index()}`}
-                          label={row().fileName ? "Change" : "Select File"}
+                          label={row().fileName ? t("request.change") : t("request.selectFile")}
                           variant="secondary"
                           size="xs"
                           onPress={() => void pickFormDataFile(row().id)}
@@ -1459,7 +1490,7 @@ export function RequestBuilder() {
                           testID={`formdata-filename-${index()}`}
                           class="flex-1 text-xs font-mono text-muted-foreground line-clamp-1"
                         >
-                          {row().fileName || "No file chosen"}
+                          {row().fileName || t("request.noFileChosen")}
                         </Text>
                         <Button
                           testID={`formdata-clearfile-${index()}`}
@@ -1499,14 +1530,14 @@ export function RequestBuilder() {
               <View class="flex-row items-center gap-2 pt-0.5">
                 <AppButton
                   testID="formdata-add-text"
-                  label="+ Add Text Field"
+                  label={t("request.addTextField")}
                   variant="secondary"
                   size="xs"
                   onPress={() => addFormDataRow("text")}
                 />
                 <AppButton
                   testID="formdata-add-file"
-                  label="+ Add File Field"
+                  label={t("request.addFileField")}
                   variant="secondary"
                   size="xs"
                   onPress={() => addFormDataRow("file")}
@@ -1550,16 +1581,16 @@ export function RequestBuilder() {
                   class="flex-row items-center flex-1 gap-2 rounded border border-sky-500/30 bg-sky-500/10 px-2.5 py-1"
                 >
                   <Text class="text-[10px] font-semibold uppercase text-sky-400">
-                    Inherited
+                    {t("request.inherited")}
                   </Text>
                   <Text class="flex-1 text-[11px] font-mono text-foreground line-clamp-1">
                     {inheritedScopes()
-                      .map((s) => `${s.kind === "collection" ? "Collection" : "Folder"}: ${s.label}`)
+                      .map((s) => `${s.kind === "collection" ? t("request.collection2") : t("request.folder2")}: ${s.label}`)
                       .join(" › ")}
                   </Text>
                   <AppButton
                     testID="script-inherited-open-btn"
-                    label="Inspect"
+                    label={t("request.inspect")}
                     variant="ghost"
                     size="xs"
                     onPress={() => {
@@ -1598,10 +1629,10 @@ export function RequestBuilder() {
                 <View class="flex-row items-center justify-between gap-4">
                   <View class="flex-col flex-1 gap-0.5">
                     <Text class="text-xs font-semibold text-foreground">
-                      Request Timeout (ms)
+                      {t("request.requestTimeoutMs")}
                     </Text>
                     <Text class="text-[11px] text-muted-foreground">
-                      Abort the request if no response arrives within this duration. Set 0 to disable.
+                      {t("request.abortTheRequestIfNoResponse")}
                     </Text>
                   </View>
                   <Input
@@ -1628,7 +1659,7 @@ export function RequestBuilder() {
 
                 <View class="flex-row items-center gap-1.5">
                   <Text class="text-[11px] text-muted-foreground mr-1">
-                    Presets:
+                    {t("request.presets")}
                   </Text>
                   {TIMEOUT_PRESETS.map((preset) => (
                     <Button
@@ -1653,7 +1684,7 @@ export function RequestBuilder() {
                             : "text-muted-foreground"
                         }`}
                       >
-                        {preset.label}
+                        {preset.ms === 0 ? t("request.noLimit") : preset.label}
                       </Text>
                     </Button>
                   ))}
@@ -1664,10 +1695,10 @@ export function RequestBuilder() {
               <View class="flex-row items-center justify-between gap-4 rounded-(--radius) border border-border bg-card/60 p-3">
                 <View class="flex-col flex-1 gap-0.5">
                   <Text class="text-xs font-semibold text-foreground">
-                    Follow Redirects
+                    {t("request.followRedirects")}
                   </Text>
                   <Text class="text-[11px] text-muted-foreground">
-                    Automatically follow HTTP 3xx responses. Turn off to inspect 301/302 Location headers directly.
+                    {t("request.automaticallyFollowHttp3xxResponsesTurn")}
                   </Text>
                 </View>
                 <View class="flex-row items-center gap-2">
@@ -1675,12 +1706,12 @@ export function RequestBuilder() {
                     testID="settings-redirects-status"
                     class="text-[11px] font-mono text-muted-foreground"
                   >
-                    {draft().settings.followRedirects ? "ON" : "OFF"}
+                    {draft().settings.followRedirects ? t("request.on") : t("request.off")}
                   </Text>
                   <Switch
                     testID="settings-redirects-switch"
                     checked={draft().settings.followRedirects}
-                    accessibilityLabel="Follow Redirects"
+                    accessibilityLabel={t("request.followRedirects")}
                     onChange={({ checked }) =>
                       ws.updateActiveDraft((d) => ({
                         ...d,

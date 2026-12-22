@@ -13,6 +13,7 @@
 import { computed, effect, List, Scroll, signal, Text, untracked, View } from "nsh";
 import type { InputRef, ListRef } from "nsh";
 import { Button, Input } from "nsh/base";
+import { useI18n } from "../i18n";
 import { tokenizeLineWithHighlights } from "../engine";
 import type {
   BodySearchResult,
@@ -106,9 +107,10 @@ export function StructuredBodySearchBar(props: {
   onClose: () => void;
   inputRef?: (node: InputRef | null) => void;
 }) {
+  const { t } = useI18n();
   const countLabel = () => {
     if (!props.query) return "";
-    if (props.matchCount === 0) return "No matches";
+    if (props.matchCount === 0) return t("structuredBody.noMatches");
     const safeIdx = Math.min(props.activeMatchIndex, props.matchCount - 1) + 1;
     return `${safeIdx} / ${props.matchCount}${props.truncated ? "+" : ""}`;
   };
@@ -126,7 +128,7 @@ export function StructuredBodySearchBar(props: {
         ref={(node) => props.inputRef?.(node)}
         testID="res-search-input"
         value={props.query}
-        placeholder="Search JSON / XML response..."
+        placeholder={t("structuredBody.searchJsonXmlResponse")}
         autoCapitalize="none"
         autoCorrect={false}
         submitBehavior="submit"

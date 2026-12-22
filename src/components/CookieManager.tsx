@@ -10,6 +10,7 @@ import { computed, effect, List, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import type { HttpCookie } from "rustman/native";
 import { useNetwork } from "../net";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import { AppButton } from "./ui";
 
@@ -40,6 +41,7 @@ function cookieFlags(cookie: HttpCookie | null): string {
 export function CookieManager() {
   const ws = useWorkspace();
   const net = useNetwork();
+  const { t } = useI18n();
   const urlDraft = signal("");
   const cookieDraft = signal("");
 
@@ -86,20 +88,20 @@ export function CookieManager() {
         <View class="flex-col flex-1 gap-1">
           <Text class="text-sm font-bold text-foreground">Cookies</Text>
           <Text class="text-[11px] text-muted-foreground">
-            Cookies Rustman's HTTP engine stores for manual requests. Collection runs and schedules use jars of their own.
+            {t("cookies.cookiesRustmanSHttpEngineStores")}
           </Text>
         </View>
         <View class="flex-row items-center gap-2">
           <AppButton
             testID="cookies-refresh-btn"
-            label="Refresh"
+            label={t("common.refresh")}
             variant="ghost"
             size="sm"
             onPress={() => void net.refreshCookies()}
           />
           <AppButton
             testID="cookies-clear-all-btn"
-            label="Clear All"
+            label={t("cookies.clearAll")}
             variant="danger"
             size="sm"
             disabled={net.cookies().length === 0}
@@ -107,7 +109,7 @@ export function CookieManager() {
           />
           <AppButton
             testID="cookies-back-btn"
-            label="← Back to Request"
+            label={t("common.backToRequest")}
             variant="secondary"
             size="sm"
             onPress={() => ws.showRequestView()}
@@ -126,12 +128,12 @@ export function CookieManager() {
       >
         <Text class="flex-1 text-[11px] text-amber-300">
           {net.nativeAvailable()
-            ? "Requests use the system network stack, which keeps its own cookies. The cookies below are only sent by Rustman's engine."
-            : "Rustman's HTTP engine is not available in this build; requests use the system network stack and its cookies."}
+            ? t("cookies.requestsUseTheSystemNetworkStack")
+            : t("cookies.rustmanSHttpEngineIsNot")}
         </Text>
         <AppButton
           testID="cookies-open-settings-btn"
-          label="Network Settings"
+          label={t("cookies.networkSettings")}
           variant="secondary"
           size="xs"
           onPress={() => ws.openMainView({ kind: "settings" })}
@@ -140,7 +142,9 @@ export function CookieManager() {
 
       {/* Add cookie */}
       <View class="flex-col gap-1.5 rounded-(--radius) border border-border bg-card p-3">
-        <Text class="text-[11px] font-semibold uppercase text-muted-foreground">Add or replace a cookie</Text>
+        <Text class="text-[11px] font-semibold uppercase text-muted-foreground">
+          {t("cookies.addOrReplaceACookie")}
+        </Text>
         <View class="flex-row items-center gap-2">
           <Input
             testID="cookies-add-url"
@@ -163,7 +167,7 @@ export function CookieManager() {
           />
           <AppButton
             testID="cookies-add-btn"
-            label="Save"
+            label={t("common.save")}
             variant="primary"
             size="sm"
             disabled={!urlDraft().trim() || !cookieDraft().trim()}
@@ -171,7 +175,7 @@ export function CookieManager() {
           />
         </View>
         <Text class="text-[10px] text-muted-foreground">
-          The value is a Set-Cookie header; the URL decides its default domain and path.
+          {t("cookies.theValueIsAHeaderThe")}
         </Text>
         <Text
           testID="cookies-error"
@@ -190,9 +194,11 @@ export function CookieManager() {
             : "hidden"
         }
       >
-        <Text class="text-xs font-semibold text-foreground">No cookies</Text>
+        <Text class="text-xs font-semibold text-foreground">
+          {t("cookies.noCookies")}
+        </Text>
         <Text class="text-[11px] text-muted-foreground text-center">
-          Cookies that servers set on your requests appear here.
+          {t("cookies.cookiesThatServersSetOnYour")}
         </Text>
       </View>
 
@@ -227,7 +233,7 @@ export function CookieManager() {
                 </Text>
                 <AppButton
                   testID={`cookies-clear-domain-${index()}`}
-                  label="Clear"
+                  label={t("common.clear")}
                   variant="ghost"
                   size="xs"
                   onPress={() => {
@@ -264,7 +270,7 @@ export function CookieManager() {
                 </Text>
                 <AppButton
                   testID={`cookies-delete-${index()}`}
-                  label="Delete"
+                  label={t("common.delete")}
                   variant="ghost"
                   size="xs"
                   onPress={() => {

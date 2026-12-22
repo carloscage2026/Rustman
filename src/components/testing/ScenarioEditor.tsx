@@ -51,6 +51,7 @@ import type {
   StepResult,
 } from "../../testing";
 import { createStoreAdapter } from "../../storage/adapter";
+import { useI18n } from "../../i18n";
 import { useWorkspace } from "../../types/contracts";
 import { AppButton, DropdownMenu, EmptyState, MethodBadge, Visible } from "../ui";
 import { AssertionsEditor } from "../AssertionsEditor";
@@ -125,6 +126,7 @@ function rollUp(steps: ScenarioStep[], own: Map<string, StepRunStatus>): Map<str
 export function ScenarioEditor() {
   const ws = useWorkspace();
   const testing = useTesting();
+  const { t } = useI18n();
   const prefsStore = createStoreAdapter();
 
   const scenarioId = computed(() => {
@@ -451,17 +453,17 @@ export function ScenarioEditor() {
     const isBlock = childSlots(step).length > 0;
     void Menu.popup(
       [
-        { label: step.enabled ? "Disable" : "Enable", onSelect: () => edit((l) => setStepEnabled(l, stepId, !step.enabled)) },
-        { label: "Duplicate", onSelect: () => duplicateSelected() },
-        { label: "Copy", onSelect: () => void copySelected() },
+        { label: step.enabled ? t("common.disable") : t("common.enable"), onSelect: () => edit((l) => setStepEnabled(l, stepId, !step.enabled)) },
+        { label: t("common.duplicate"), onSelect: () => duplicateSelected() },
+        { label: t("common.copy"), onSelect: () => void copySelected() },
         { type: "separator" },
-        { label: "Wrap in Group", onSelect: () => edit((l) => wrapInBlock(l, stepId, "group").steps) },
-        { label: "Wrap in If / Else", onSelect: () => edit((l) => wrapInBlock(l, stepId, "if").steps) },
-        { label: "Wrap in Loop", onSelect: () => edit((l) => wrapInBlock(l, stepId, "loop").steps) },
-        isBlock && { label: "Ungroup", onSelect: () => edit((l) => unwrapGroup(l, stepId)) },
-        step.kind === "request" && { label: "Open Request in Tab", onSelect: () => openReferencedRequest(step) },
+        { label: t("scenario.wrapInGroup"), onSelect: () => edit((l) => wrapInBlock(l, stepId, "group").steps) },
+        { label: t("scenario.wrapInIfElse"), onSelect: () => edit((l) => wrapInBlock(l, stepId, "if").steps) },
+        { label: t("scenario.wrapInLoop"), onSelect: () => edit((l) => wrapInBlock(l, stepId, "loop").steps) },
+        isBlock && { label: t("scenario.ungroup"), onSelect: () => edit((l) => unwrapGroup(l, stepId)) },
+        step.kind === "request" && { label: t("scenario.openRequestInTab"), onSelect: () => openReferencedRequest(step) },
         { type: "separator" },
-        { label: "Delete", onSelect: () => deleteSelected() },
+        { label: t("common.delete"), onSelect: () => deleteSelected() },
       ],
       at,
     );
@@ -556,16 +558,18 @@ export function ScenarioEditor() {
             onChange={({ value }) => rename(value)}
             class="flex-1 rounded border border-input bg-card px-2 py-1.5 text-sm font-semibold text-foreground"
           />
-          <Text class="text-[11px] text-muted-foreground">{String(countRequestSteps(steps()))} requests</Text>
-          <AppButton testID="scenario-undo-btn" label="↶ Undo" variant="ghost" size="sm" disabled={!canUndo()} onPress={undo} />
-          <AppButton testID="scenario-redo-btn" label="↷ Redo" variant="ghost" size="sm" disabled={!canRedo()} onPress={redo} />
+          <Text class="text-[11px] text-muted-foreground">
+            {t("testing.countRequests", { count: countRequestSteps(steps()) })}
+          </Text>
+          <AppButton testID="scenario-undo-btn" label={t("scenario.undo")} variant="ghost" size="sm" disabled={!canUndo()} onPress={undo} />
+          <AppButton testID="scenario-redo-btn" label={t("scenario.redo")} variant="ghost" size="sm" disabled={!canRedo()} onPress={redo} />
           <View class="flex-row rounded border border-border">
-            <AppButton testID="scenario-view-canvas" label="Canvas" size="sm" variant={isCanvas() ? "primary" : "ghost"} onPress={() => updatePrefs({ view: "canvas" })} />
-            <AppButton testID="scenario-view-list" label="List" size="sm" variant={isCanvas() ? "ghost" : "primary"} onPress={() => updatePrefs({ view: "list" })} />
+            <AppButton testID="scenario-view-canvas" label={t("scenario.viewCanvas")} size="sm" variant={isCanvas() ? "primary" : "ghost"} onPress={() => updatePrefs({ view: "canvas" })} />
+            <AppButton testID="scenario-view-list" label={t("scenario.viewList")} size="sm" variant={isCanvas() ? "ghost" : "primary"} onPress={() => updatePrefs({ view: "list" })} />
           </View>
           <AppButton
             testID="scenario-duplicate-btn"
-            label="Duplicate"
+            label={t("common.duplicate")}
             variant="ghost"
             size="sm"
             onPress={() => {
@@ -574,10 +578,10 @@ export function ScenarioEditor() {
               if (copy) testing.openScenario(copy.id);
             }}
           />
-          <AppButton testID="scenario-delete-btn" label="Delete" variant="danger" size="sm" onPress={confirmDelete} />
+          <AppButton testID="scenario-delete-btn" label={t("common.delete")} variant="danger" size="sm" onPress={confirmDelete} />
           <AppButton
             testID="scenario-view-run-btn"
-            label="View Run"
+            label={t("scenario.viewRun")}
             variant="ghost"
             size="sm"
             class={running() ? "" : "hidden"}
@@ -588,7 +592,7 @@ export function ScenarioEditor() {
           />
           <AppButton
             testID="scenario-run-btn"
-            label="Run Scenario"
+            label={t("scenario.runScenario")}
             variant="primary"
             size="sm"
             disabled={countRequestSteps(steps()) === 0 || Boolean(running()) || problems().some((p) => p.includes("in a circle"))}
@@ -612,7 +616,7 @@ export function ScenarioEditor() {
               <DropdownMenu
                 options={BLOCK_KIND_OPTIONS}
                 value=""
-                placeholder="+ Block"
+                placeholder={t("scenario.addBlock")}
                 onChange={(v) => addBlock(v as NewStepKind)}
                 triggerTestID="scenario-add-block"
                 optionTestIDPrefix="scenario-add-block-opt"
@@ -622,15 +626,15 @@ export function ScenarioEditor() {
                 onPress={() => { const id = selectedId(); if (id) edit((s) => moveStepBy(s, id, -1)); }} />
               <AppButton testID="step-down-btn" label="↓" variant="ghost" size="xs" disabled={!selected()}
                 onPress={() => { const id = selectedId(); if (id) edit((s) => moveStepBy(s, id, 1)); }} />
-              <AppButton testID="step-indent-btn" label="→ Into Block" variant="ghost" size="xs" disabled={!selected()}
+              <AppButton testID="step-indent-btn" label={t("scenario.intoBlock")} variant="ghost" size="xs" disabled={!selected()}
                 onPress={() => { const id = selectedId(); if (id) edit((s) => indentStep(s, id)); }} />
-              <AppButton testID="step-outdent-btn" label="← Out of Block" variant="ghost" size="xs" disabled={!selected()}
+              <AppButton testID="step-outdent-btn" label={t("scenario.outOfBlock")} variant="ghost" size="xs" disabled={!selected()}
                 onPress={() => { const id = selectedId(); if (id) edit((s) => outdentStep(s, id)); }} />
-              <AppButton testID="step-duplicate-btn" label="Duplicate" variant="ghost" size="xs" disabled={!selected()} onPress={duplicateSelected} />
-              <AppButton testID="step-ungroup-btn" label="Ungroup" variant="ghost" size="xs"
+              <AppButton testID="step-duplicate-btn" label={t("common.duplicate")} variant="ghost" size="xs" disabled={!selected()} onPress={duplicateSelected} />
+              <AppButton testID="step-ungroup-btn" label={t("scenario.ungroup")} variant="ghost" size="xs"
                 class={selected() && childSlots(selected()!).length > 0 ? "" : "hidden"}
                 onPress={() => { const id = selectedId(); if (id) { edit((s) => unwrapGroup(s, id)); selectedId.set(null); } }} />
-              <AppButton testID="step-delete-btn" label="Delete" variant="danger" size="xs" disabled={!selected()} onPress={deleteSelected} />
+              <AppButton testID="step-delete-btn" label={t("common.delete")} variant="danger" size="xs" disabled={!selected()} onPress={deleteSelected} />
             </View>
 
             {/* Canvas view */}
@@ -829,13 +833,13 @@ export function ScenarioEditor() {
           {/* Step / checks / settings */}
           <View class="flex-col w-[500px] gap-2 rounded-(--radius) border border-border bg-card/40 p-3">
             <View class="flex-row gap-1">
-              <AppButton testID="scenario-side-step" label="Step" size="xs"
+              <AppButton testID="scenario-side-step" label={t("scenario.sideStep")} size="xs"
                 variant={sideTab() === "step" ? "primary" : "ghost"} onPress={() => sideTab.set("step")} />
-              <AppButton testID="scenario-side-checks" label="Checks" size="xs"
+              <AppButton testID="scenario-side-checks" label={t("scenario.sideChecks")} size="xs"
                 variant={sideTab() === "checks" ? "primary" : "ghost"} onPress={() => sideTab.set("checks")} />
-              <AppButton testID="scenario-side-requests" label="+ Request" size="xs"
+              <AppButton testID="scenario-side-requests" label={t("scenario.sideAddRequest")} size="xs"
                 variant={sideTab() === "requests" ? "primary" : "ghost"} onPress={() => sideTab.set("requests")} />
-              <AppButton testID="scenario-side-settings" label="Run Settings" size="xs"
+              <AppButton testID="scenario-side-settings" label={t("scenario.sideRunSettings")} size="xs"
                 variant={sideTab() === "settings" ? "primary" : "ghost"} onPress={() => sideTab.set("settings")} />
             </View>
             <Visible when={sideTab() === "step"} class="flex-col flex-1 gap-2">

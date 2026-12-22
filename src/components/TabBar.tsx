@@ -4,17 +4,44 @@
  * macOS 13.7.8 safety:
  * - Uses `<List horizontal>` (recycled cells) for dynamic tab list.
  * - Uses CSS `hidden` class instead of `<If>` for dirty/loading indicators.
+ * - Uses native `Menu.popup` for tab context menus (zero dynamic view teardown).
  * - Zero CSS `transition-*` or `animate-*` classes.
  */
 
 import { List, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { Menu } from "nsh/desktop";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import { getRequestBadgeLabel, isWebSocketDraft } from "../types/models";
 import { MethodBadge } from "./ui";
 
 export function TabBar() {
   const ws = useWorkspace();
+  const { t } = useI18n();
+
+  function openTabContextMenu(tabId: string, at: { x: number; y: number }): void {
+    const canCloseOthers = ws.tabs().length > 1;
+    void Menu.popup(
+      [
+        {
+          label: t("tab.menu.duplicate"),
+          onSelect: () => ws.duplicateTab(tabId),
+        },
+        { type: "separator" },
+        {
+          label: t("tab.menu.closeCurrent"),
+          onSelect: () => ws.closeTab(tabId),
+        },
+        {
+          label: t("tab.menu.closeOthers"),
+          disabled: !canCloseOthers,
+          onSelect: () => ws.closeOtherTabs(tabId),
+        },
+      ],
+      at,
+    );
+  }
 
   return (
     <View
@@ -35,10 +62,11 @@ export function TabBar() {
           const wsStatus = () => tab().wsRuntime.status;
           const title = () =>
             tab().draft.name.trim() ||
-            (isWs() ? "Untitled WebSocket" : "Untitled Request");
+            (isWs() ? t("tab.untitledWebSocket") : t("tab.untitledRequest"));
           return (
             <View
               testID={`tab-item-${index()}`}
+              onContextMenu={(e) => openTabContextMenu(tab().id, e.pagePosition)}
               class={`flex-row items-center gap-1 rounded-t border-x px-2 h-8 mr-1 mt-1 ${
                 isActive()
                   ? "bg-background border-border border-t-2 border-t-primary"
@@ -112,17 +140,20 @@ export function TabBar() {
 
       <Button
         testID="tabbar-duplicate-btn"
-        accessibilityLabel="Duplicate Active Tab"
+        accessibilityLabel={t("tab.dupLabel")}
+        tooltip={t("tab.dupLabel")}
         onPress={() => ws.duplicateTab(ws.activeTabId())}
         class="h-7 px-2 items-center justify-center rounded hover:bg-accent active:bg-accent/80"
       >
-        <Text class="text-[11px] font-medium text-muted-foreground">Dup</Text>
+        <Text class="text-[11px] font-medium text-muted-foreground">
+          {t("tab.dup")}
+        </Text>
       </Button>
 
       <Button
         testID="tabbar-new-btn"
-        accessibilityLabel="New Request Tab"
-        tooltip="New HTTP Request Tab (Cmd+T)"
+        accessibilityLabel={t("tab.newLabel")}
+        tooltip={t("tab.newTooltip")}
         onPress={() => ws.newTab()}
         class="w-7 h-7 items-center justify-center rounded hover:bg-accent active:bg-accent/80"
       >
@@ -131,8 +162,8 @@ export function TabBar() {
 
       <Button
         testID="tabbar-new-ws-btn"
-        accessibilityLabel="New WebSocket Tab"
-        tooltip="New WebSocket Tab"
+        accessibilityLabel={t("tab.newWsLabel")}
+        tooltip={t("tab.newWsTooltip")}
         onPress={() => ws.newWebSocketTab()}
         class="h-7 px-2 items-center justify-center rounded border border-teal-500/35 bg-teal-500/10 hover:bg-teal-500/20 active:bg-teal-500/25"
       >

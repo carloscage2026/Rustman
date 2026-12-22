@@ -15,6 +15,7 @@ import {
   isPrereleaseVersion,
   useUpdater,
 } from "../updater";
+import { useI18n } from "../i18n";
 import { AppButton, ModalDialog } from "./ui";
 
 function formatCheckedTime(ts: number | null): string {
@@ -28,6 +29,7 @@ function formatCheckedTime(ts: number | null): string {
 
 export function UpdateModal() {
   const updater = useUpdater();
+  const { t } = useI18n();
 
   const status = () => updater.status();
   const update = () => updater.availableUpdate();
@@ -77,7 +79,7 @@ export function UpdateModal() {
     const notes = update()?.notes?.trim();
     return notes && notes.length > 0
       ? notes
-      : "No release notes provided for this version.";
+      : t("update.noReleaseNotesProvidedForThis");
   };
 
   return (
@@ -85,7 +87,7 @@ export function UpdateModal() {
       testID="update-dialog"
       open={updater.modalOpen()}
       onClose={() => updater.closeModal()}
-      title="Software Updates"
+      title={t("topbar.softwareUpdates")}
       widthClass="w-[540px]"
     >
       {/* Current Version & Channel Summary */}
@@ -116,7 +118,7 @@ export function UpdateModal() {
                 : "text-[10px] font-mono font-semibold text-emerald-400 uppercase"
             }
           >
-            {channel() === "beta" ? "Beta Channel" : "Stable Channel"}
+            {channel() === "beta" ? t("update.betaChannel") : t("update.stableChannel")}
           </Text>
         </View>
       </View>
@@ -124,7 +126,7 @@ export function UpdateModal() {
       {/* Release Channel Selector */}
       <View class="flex-col gap-1.5">
         <Text class="text-xs font-medium text-foreground">
-          Release Channel
+          {t("update.releaseChannel")}
         </Text>
         <View class="flex-row items-center gap-2">
           <Button
@@ -143,10 +145,10 @@ export function UpdateModal() {
                 channel() === "stable" ? "text-primary" : "text-foreground"
               }`}
             >
-              Stable
+              {t("update.stable")}
             </Text>
             <Text class="text-[10px] text-muted-foreground">
-              Verified production releases
+              {t("update.verifiedProductionReleases")}
             </Text>
           </Button>
 
@@ -166,17 +168,17 @@ export function UpdateModal() {
                 channel() === "beta" ? "text-amber-400" : "text-foreground"
               }`}
             >
-              Beta (Pre-release)
+              {t("update.beta")}
             </Text>
             <Text class="text-[10px] text-muted-foreground">
-              Early access builds & upcoming features
+              {t("update.earlyAccessBuildsUpcomingFeatures")}
             </Text>
           </Button>
         </View>
         <Text class="text-[10px] text-muted-foreground">
           {channel() === "beta"
-            ? "Switching back to Stable later will keep your current build and upgrade on the next newer Stable release without downgrading."
-            : "Only signed, verified Stable releases from GitHub Releases are offered."}
+            ? t("update.switchingBackToStableLaterWill")
+            : t("update.onlySignedVerifiedStableReleasesFrom")}
         </Text>
       </View>
 
@@ -186,7 +188,7 @@ export function UpdateModal() {
           testID="update-autocheck-checkbox"
           checked={updater.autoCheckOnStartup()}
           onChange={({ checked }) => updater.setAutoCheckOnStartup(checked)}
-          accessibilityLabel="Automatically check for updates on startup"
+          accessibilityLabel={t("update.automaticallyCheckForUpdatesOnStartup")}
           indicatorClass="w-4 h-4 rounded border border-input bg-background items-center justify-center checked:bg-primary checked:border-primary"
           indicator={
             <Text
@@ -201,7 +203,7 @@ export function UpdateModal() {
           }
         />
         <Text class="text-xs text-foreground">
-          Automatically check for updates on startup
+          {t("update.automaticallyCheckForUpdatesOnStartup")}
         </Text>
       </View>
 
@@ -215,7 +217,7 @@ export function UpdateModal() {
         }
       >
         <Text class="text-xs text-muted-foreground">
-          {`Checking for updates on the ${channel() === "beta" ? "Beta" : "Stable"} channel…`}
+          {t("update.checkingOnChannel", { channel: channel() === "beta" ? t("update.channelBetaName") : t("update.channelStableName") })}
         </Text>
       </View>
 
@@ -229,11 +231,11 @@ export function UpdateModal() {
         }
       >
         <Text class="text-xs font-medium text-emerald-300">
-          Rustman is up to date.
+          {t("update.rustmanIsUpToDate")}
         </Text>
         <Text class="text-[10px] font-mono text-emerald-300/80">
           {updater.lastCheckedAt()
-            ? `Checked ${formatCheckedTime(updater.lastCheckedAt())}`
+            ? t("update.checkedTime", { time: formatCheckedTime(updater.lastCheckedAt()) })
             : ""}
         </Text>
       </View>
@@ -248,10 +250,10 @@ export function UpdateModal() {
         }
       >
         <Text class="text-xs font-medium text-sky-300">
-          Running in development mode
+          {t("update.runningInDevelopmentMode")}
         </Text>
         <Text class="text-[11px] text-sky-200/80">
-          Self-updates are active in packaged desktop builds (.app / .exe). Your channel preference is still saved.
+          {t("update.areActiveInPackagedDesktopBuilds")}
         </Text>
       </View>
 
@@ -372,7 +374,7 @@ export function UpdateModal() {
         <View class="flex-row items-center gap-1.5">
           <AppButton
             testID="update-check-now-btn"
-            label={status() === "checking" ? "Checking…" : "Check Now"}
+            label={status() === "checking" ? t("database.checking") : t("update.checkNow")}
             variant="secondary"
             disabled={busy()}
             onPress={() => void updater.checkForUpdates({ quiet: false })}
@@ -380,7 +382,7 @@ export function UpdateModal() {
           <View class={status() === "available" ? "" : "hidden"}>
             <AppButton
               testID="update-skip-btn"
-              label="Skip Version"
+              label={t("update.skipVersion")}
               variant="ghost"
               disabled={busy()}
               onPress={() => updater.skipAvailableVersion()}
@@ -388,7 +390,7 @@ export function UpdateModal() {
           </View>
           <AppButton
             testID="update-releases-link-btn"
-            label="Releases"
+            label={t("update.releases")}
             variant="ghost"
             onPress={() => void updater.openReleasesPage()}
           />
@@ -399,7 +401,7 @@ export function UpdateModal() {
           <View class={status() === "available" && update()?.canInstall ? "" : "hidden"}>
             <AppButton
               testID="update-download-btn"
-              label="Download Update"
+              label={t("update.downloadUpdate")}
               variant="primary"
               disabled={busy()}
               onPress={() => void updater.downloadAvailableUpdate()}
@@ -409,7 +411,7 @@ export function UpdateModal() {
           <View class={status() === "available" && update() && !update()!.canInstall ? "" : "hidden"}>
             <AppButton
               testID="update-open-url-btn"
-              label="Open Download Page"
+              label={t("update.openDownloadPage")}
               variant="primary"
               onPress={() => void updater.openDownloadUrl()}
             />
@@ -419,14 +421,14 @@ export function UpdateModal() {
           <View class={status() === "downloaded" ? "flex-row items-center gap-1.5" : "hidden"}>
             <AppButton
               testID="update-install-quit-btn"
-              label="Install on Quit"
+              label={t("update.installOnQuit")}
               variant="secondary"
               disabled={busy()}
               onPress={() => void updater.scheduleInstallOnQuit()}
             />
             <AppButton
               testID="update-install-restart-btn"
-              label="Install & Restart"
+              label={t("update.installRestart")}
               variant="primary"
               disabled={busy()}
               onPress={() => void updater.installAndRestartNow()}
@@ -437,7 +439,7 @@ export function UpdateModal() {
           <View class={status() === "scheduled-on-quit" ? "" : "hidden"}>
             <AppButton
               testID="update-restart-now-btn"
-              label="Restart Now"
+              label={t("update.restartNow")}
               variant="primary"
               disabled={busy()}
               onPress={() => void updater.installAndRestartNow()}
@@ -446,7 +448,7 @@ export function UpdateModal() {
 
           <AppButton
             testID="update-close-btn"
-            label="Close"
+            label={t("common.close")}
             variant="ghost"
             onPress={() => updater.closeModal()}
           />

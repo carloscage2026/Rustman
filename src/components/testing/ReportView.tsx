@@ -12,6 +12,7 @@ import { Button } from "nsh/base";
 import { formatByteSize, formatDuration } from "../../engine/format";
 import { averageResponseMs, describeCondition, passRate, resolveStepRequest, stepLabel, useTesting } from "../../testing";
 import type { ReportExportFormat, RunReport, RunStatus, StepOutcome, StepResult, StepResultDetail } from "../../testing";
+import { useI18n } from "../../i18n";
 import { useWorkspace } from "../../types/contracts";
 import { AppButton, DropdownMenu, EmptyState, MethodBadge } from "../ui";
 import { TestResultsPanel } from "../TestResultsPanel";
@@ -69,6 +70,7 @@ function headersText(headers: { name: string; value: string }[]): string {
 export function ReportView() {
   const ws = useWorkspace();
   const testing = useTesting();
+  const { t } = useI18n();
 
   const runId = computed(() => {
     const view = ws.mainView();
@@ -284,7 +286,7 @@ export function ReportView() {
           <View class="flex-row items-center gap-2">
             <AppButton
               testID="report-cancel-btn"
-              label="Stop Run"
+              label={t("report.stopRun")}
               variant="danger"
               size="sm"
               class={isRunning() ? "" : "hidden"}
@@ -295,7 +297,7 @@ export function ReportView() {
             />
             <AppButton
               testID="report-rerun-btn"
-              label="Run Again"
+              label={t("report.runAgain")}
               variant="primary"
               size="sm"
               class={isRunning() ? "hidden" : ""}
@@ -306,7 +308,7 @@ export function ReportView() {
             <AppButton testID="report-export-json" label="JSON" variant="secondary" size="sm" disabled={isRunning()} onPress={() => void exportAs("json")} />
             <AppButton
               testID="report-delete-btn"
-              label="Delete"
+              label={t("common.delete")}
               variant="ghost"
               size="sm"
               disabled={isRunning()}

@@ -31,6 +31,7 @@ import {
   hasFolderId,
   resolveRequestScopeChain,
 } from "../engine/collectionTree";
+import { createStoreAdapter } from "../storage/adapter";
 import {
   createDefaultWorkspaceRepository,
   createLegacyAdapterWorkspaceRepository,
@@ -106,6 +107,15 @@ export const WORKSPACE_SNAPSHOT_VERSION = 2;
 export const MAX_HISTORY_ENTRIES = DEFAULT_HISTORY_LIMIT;
 export const MAX_CONSOLE_ENTRIES = 500;
 export const MAX_WS_MESSAGES = 1000;
+export const UI_LAYOUT_STORAGE_KEY = "ui-layout";
+export const DEFAULT_SIDEBAR_WIDTH = 260;
+export const MIN_SIDEBAR_WIDTH = 240;
+export const MAX_SIDEBAR_WIDTH = 480;
+
+function clampSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_SIDEBAR_WIDTH;
+  return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(width)));
+}
 
 export interface WorkspaceStoreOptions {
   /** Debounce delay in ms before persisting open session tabs (default: 250). */
@@ -817,8 +827,21 @@ export function createWorkspaceStore(
   const activeTabId = signal<string>(initialTab.id);
 
   const sidebarSection = signal<SidebarSection>("collections");
+  const sidebarCollapsed = signal(false);
+  const sidebarWidth = signal(DEFAULT_SIDEBAR_WIDTH);
   const sidebarExpandedIds = signal<string[]>([]);
   const sidebarSearch = signal("");
+  const uiLayoutAdapter = createStoreAdapter();
+  let hasSidebarLayoutMutation = false;
+
+  function persistSidebarLayout(): void {
+    hasSidebarLayoutMutation = true;
+    const payload = {
+      sidebarCollapsed: sidebarCollapsed(),
+      sidebarWidth: sidebarWidth(),
+    };
+    void trackPersist(uiLayoutAdapter.writeJson(UI_LAYOUT_STORAGE_KEY, payload));
+  }
   const responseWordWrap = signal(true);
   const importModalOpen = signal(false);
   const importModalMode = signal<ImportModalMode>("curl");
@@ -1134,6 +1157,22 @@ export function createWorkspaceStore(
 
   if (!options?.skipHydration) {
     void hydrateFromStorage();
+    void uiLayoutAdapter
+      .readJson<{ sidebarCollapsed?: unknown; sidebarWidth?: unknown }>(
+        UI_LAYOUT_STORAGE_KEY,
+      )
+      .then((layout) => {
+        if (!layout || hasSidebarLayoutMutation) return;
+        batch(() => {
+          if (typeof layout.sidebarCollapsed === "boolean") {
+            sidebarCollapsed.set(layout.sidebarCollapsed);
+          }
+          if (typeof layout.sidebarWidth === "number") {
+            sidebarWidth.set(clampSidebarWidth(layout.sidebarWidth));
+          }
+        });
+      })
+      .catch(() => undefined);
   }
 
   const store: WorkspaceStore = {
@@ -1157,6 +1196,8 @@ export function createWorkspaceStore(
     activeTabId,
     activeTab,
     sidebarSection,
+    sidebarCollapsed,
+    sidebarWidth,
     sidebarExpandedIds,
     sidebarSearch,
     responseWordWrap,
@@ -1244,6 +1285,35 @@ export function createWorkspaceStore(
           const fallback = next[Math.min(idx, next.length - 1)];
           activeTabId.set(fallback.id);
         }
+      });
+      scheduleSessionSave();
+    },
+
+    closeOtherTabs(tabId: string): void {
+      const list = tabs();
+      const target = list.find((t) => t.id === tabId);
+      if (!target || list.length <= 1) return;
+
+      for (const tab of list) {
+        if (tab.id === tabId) continue;
+        const ctrl = controllers.get(tab.id);
+        if (ctrl) {
+          requestSeqByTab.set(tab.id, (requestSeqByTab.get(tab.id) ?? 0) + 1);
+          ctrl.abort();
+          controllers.delete(tab.id);
+        }
+        const wsSess = wsSessions.get(tab.id);
+        if (wsSess) {
+          wsSeqByTab.set(tab.id, (wsSeqByTab.get(tab.id) ?? 0) + 1);
+          wsSessions.delete(tab.id);
+          wsSess.forceDispose();
+        }
+      }
+
+      batch(() => {
+        tabs.set([target]);
+        activeTabId.set(target.id);
+        mainView.set(REQUEST_VIEW);
       });
       scheduleSessionSave();
     },
@@ -2883,6 +2953,24 @@ export function createWorkspaceStore(
       if (sidebarSection() === section) return;
       sidebarSection.set(section);
       runPersist(() => repo.setSetting("workspace.sidebarSection", section));
+    },
+
+    toggleSidebarCollapsed(): void {
+      sidebarCollapsed.update((v) => !v);
+      persistSidebarLayout();
+    },
+
+    setSidebarCollapsed(collapsed: boolean): void {
+      if (sidebarCollapsed() === collapsed) return;
+      sidebarCollapsed.set(collapsed);
+      persistSidebarLayout();
+    },
+
+    setSidebarWidth(width: number): void {
+      const clamped = clampSidebarWidth(width);
+      if (sidebarWidth() === clamped) return;
+      sidebarWidth.set(clamped);
+      persistSidebarLayout();
     },
 
     toggleSidebarNodeExpanded(nodeId: string): void {

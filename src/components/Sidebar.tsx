@@ -21,6 +21,7 @@
 import { computed, List, Overlay, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { Button, Checkbox, Input, Tab, Tabs } from "nsh/base";
+import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type {
   Collection,
@@ -59,21 +60,13 @@ function sanitizeSlug(raw: string): string {
   return cleaned || "collection";
 }
 
-function formatRelativeTime(timestamp: number): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
-  if (diffSec < 5) return "just now";
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
+function formatBadgeCount(count: number): string {
+  return count > 99 ? "99+" : String(count);
 }
 
-function formatShortUrl(url: string): string {
+function formatShortUrl(url: string, noUrlLabel: string): string {
   const trimmed = url.trim();
-  if (!trimmed) return "(no URL)";
+  if (!trimmed) return noUrlLabel;
   return trimmed.replace(/^(?:https?|wss?):\/\//i, "");
 }
 
@@ -226,6 +219,19 @@ function flattenFolder(
 
 export function Sidebar() {
   const ws = useWorkspace();
+  const { t } = useI18n();
+
+  function formatRelativeTimeLocalized(timestamp: number): string {
+    const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+    if (diffSec < 5) return t("sidebar.time.justNow");
+    if (diffSec < 60) return t("sidebar.time.secondsAgo", { n: diffSec });
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return t("sidebar.time.minutesAgo", { n: diffMin });
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return t("sidebar.time.hoursAgo", { n: diffHr });
+    const diffDay = Math.floor(diffHr / 24);
+    return t("sidebar.time.daysAgo", { n: diffDay });
+  }
 
   const actionMenu = signal<ActionMenuTarget | null>(null);
   const selectedEnvId = signal<string | null>(null);
@@ -304,14 +310,17 @@ export function Sidebar() {
 
   function promptNewCollection() {
     ws.openPromptModal({
-      title: "New Collection",
-      label: "Collection Name",
+      title: t("sidebar.collections.newTitle"),
+      label: t("sidebar.collections.nameLabel"),
       initialValue: "",
-      placeholder: "e.g. Payments API",
-      submitLabel: "Create",
+      placeholder: t("sidebar.collections.namePlaceholder"),
+      submitLabel: t("common.create"),
       onSubmit: (name) => {
         const col = ws.createCollection(name);
-        ws.showToast(`Created collection "${col.name}"`, "success");
+        ws.showToast(
+          t("sidebar.createdCollectionName", { name: col.name }),
+          "success",
+        );
       },
     });
   }
@@ -322,7 +331,10 @@ export function Sidebar() {
     const created = ws.addRequestToCollection(collectionId, folderId);
     if (created) {
       ws.openCollectionRequest(collectionId, folderId, created);
-      ws.showToast(`Added "${created.name}"`, "success");
+      ws.showToast(
+        t("sidebar.addedName", { name: created.name }),
+        "success",
+      );
     }
   }
 
@@ -335,7 +347,10 @@ export function Sidebar() {
     const created = ws.addWebSocketToCollection(collectionId, folderId);
     if (created) {
       ws.openCollectionRequest(collectionId, folderId, created);
-      ws.showToast(`Added "${created.name}"`, "success");
+      ws.showToast(
+        t("sidebar.addedName", { name: created.name }),
+        "success",
+      );
     }
   }
 
@@ -352,27 +367,33 @@ export function Sidebar() {
         createAndOpenWebSocket(col.id, null);
       } else if (action === "new-folder") {
         ws.openPromptModal({
-          title: "New Folder",
-          label: `Folder Name (in ${col.name})`,
+          title: t("sidebar.collections.newFolderTitle"),
+          label: t("sidebar.collections.folderNameIn", { name: col.name }),
           initialValue: "",
-          placeholder: "e.g. Authentication",
-          submitLabel: "Create Folder",
+          placeholder: t("sidebar.collections.folderPlaceholder"),
+          submitLabel: t("sidebar.collections.createFolder"),
           onSubmit: (name) => {
             ensureExpanded(col.id);
             ws.createFolder(col.id, null, name);
-            ws.showToast(`Created folder "${name}"`, "success");
+            ws.showToast(
+              t("sidebar.createdFolderName", { name }),
+              "success",
+            );
           },
         });
       } else if (action === "rename") {
         ws.openPromptModal({
-          title: "Rename Collection",
-          label: "Collection Name",
+          title: t("sidebar.collections.renameTitle"),
+          label: t("sidebar.collections.nameLabel"),
           initialValue: col.name,
-          placeholder: "Collection name",
-          submitLabel: "Rename",
+          placeholder: t("sidebar.collections.nameLabel"),
+          submitLabel: t("common.rename"),
           onSubmit: (name) => {
             ws.renameCollection(col.id, name);
-            ws.showToast(`Renamed collection to "${name}"`, "success");
+            ws.showToast(
+              t("sidebar.renamedCollectionToName", { name }),
+              "success",
+            );
           },
         });
       } else if (action === "scripts") {
@@ -380,11 +401,14 @@ export function Sidebar() {
       } else if (action === "export") {
         const json = ws.exportCollectionAsPostman(col.id);
         if (!json) {
-          ws.showToast("Collection could not be exported", "error");
+          ws.showToast(
+            t("sidebar.collectionCouldNotBeExported"),
+            "error",
+          );
           return;
         }
         ws.openExportModal({
-          title: `Export "${col.name}" (Postman v2.1)`,
+          title: t("sidebar.exportNamePostmanV21", { name: col.name }),
           format: "postman",
           content: json,
           suggestedFilename: `${sanitizeSlug(col.name)}.postman_collection.json`,
@@ -392,12 +416,15 @@ export function Sidebar() {
       } else if (action === "run") {
         testing.openRunner({ collectionId: col.id, folderId: null });
       } else if (action === "loadtest") {
-        const t = loads.createTest({ kind: "collection", collectionId: col.id, folderId: null }, `${col.name} load test`);
+        const lt = loads.createTest({ kind: "collection", collectionId: col.id, folderId: null }, `${col.name} load test`);
         ws.setSidebarSection("testing");
-        loads.openTest(t.id);
+        loads.openTest(lt.id);
       } else if (action === "delete") {
         ws.deleteCollection(col.id);
-        ws.showToast(`Deleted collection "${col.name}"`, "info");
+        ws.showToast(
+          t("sidebar.deletedCollectionName", { name: col.name }),
+          "info",
+        );
       }
       return;
     }
@@ -410,28 +437,34 @@ export function Sidebar() {
         createAndOpenWebSocket(collectionId, folder.id);
       } else if (action === "new-folder") {
         ws.openPromptModal({
-          title: "New Subfolder",
-          label: `Subfolder Name (in ${folder.name})`,
+          title: t("sidebar.collections.newSubfolderTitle"),
+          label: t("sidebar.collections.subfolderNameIn", { name: folder.name }),
           initialValue: "",
-          placeholder: "e.g. OAuth",
-          submitLabel: "Create Subfolder",
+          placeholder: t("sidebar.collections.subfolderPlaceholder"),
+          submitLabel: t("sidebar.collections.createSubfolder"),
           onSubmit: (name) => {
             ensureExpanded(collectionId);
             ensureExpanded(folder.id);
             ws.createFolder(collectionId, folder.id, name);
-            ws.showToast(`Created folder "${name}"`, "success");
+            ws.showToast(
+              t("sidebar.createdFolderName", { name }),
+              "success",
+            );
           },
         });
       } else if (action === "rename") {
         ws.openPromptModal({
-          title: "Rename Folder",
-          label: "Folder Name",
+          title: t("sidebar.collections.renameFolderTitle"),
+          label: t("sidebar.collections.folderNameLabel"),
           initialValue: folder.name,
-          placeholder: "Folder name",
-          submitLabel: "Rename",
+          placeholder: t("sidebar.collections.folderNameLabel"),
+          submitLabel: t("common.rename"),
           onSubmit: (name) => {
             ws.renameFolder(collectionId, folder.id, name);
-            ws.showToast(`Renamed folder to "${name}"`, "success");
+            ws.showToast(
+              t("sidebar.renamedFolderToName", { name }),
+              "success",
+            );
           },
         });
       } else if (action === "scripts") {
@@ -443,12 +476,15 @@ export function Sidebar() {
       } else if (action === "run") {
         testing.openRunner({ collectionId, folderId: folder.id });
       } else if (action === "loadtest") {
-        const t = loads.createTest({ kind: "collection", collectionId, folderId: folder.id }, `${folder.name} load test`);
+        const lt = loads.createTest({ kind: "collection", collectionId, folderId: folder.id }, `${folder.name} load test`);
         ws.setSidebarSection("testing");
-        loads.openTest(t.id);
+        loads.openTest(lt.id);
       } else if (action === "delete") {
         ws.deleteFolder(collectionId, folder.id);
-        ws.showToast(`Deleted folder "${folder.name}"`, "info");
+        ws.showToast(
+          t("sidebar.deletedFolderName", { name: folder.name }),
+          "info",
+        );
       }
       return;
     }
@@ -459,17 +495,23 @@ export function Sidebar() {
       ws.openCollectionRequest(collectionId, folderId, item);
     } else if (action === "duplicate") {
       ws.duplicateCollectionRequest(collectionId, item.id);
-      ws.showToast(`Duplicated "${item.name}"`, "success");
+      ws.showToast(
+        t("sidebar.duplicatedName", { name: item.name }),
+        "success",
+      );
     } else if (action === "rename") {
       ws.openPromptModal({
-        title: "Rename Request",
-        label: "Request Name",
+        title: t("sidebar.collections.renameRequestTitle"),
+        label: t("sidebar.collections.requestNameLabel"),
         initialValue: item.name,
-        placeholder: "Request name",
-        submitLabel: "Rename",
+        placeholder: t("sidebar.collections.requestNameLabel"),
+        submitLabel: t("common.rename"),
         onSubmit: (name) => {
           ws.renameCollectionRequest(collectionId, item.id, name);
-          ws.showToast(`Renamed request to "${name}"`, "success");
+          ws.showToast(
+            t("sidebar.renamedRequestToName", { name }),
+            "success",
+          );
         },
       });
     } else if (action === "new-scenario") {
@@ -477,17 +519,26 @@ export function Sidebar() {
       testing.addRequestToScenario(scenario.id, { collectionId, requestId: item.id });
       ws.setSidebarSection("testing");
       testing.openScenario(scenario.id);
-      ws.showToast(`Created scenario "${scenario.name}"`, "success");
+      ws.showToast(
+        t("sidebar.createdScenarioName", { name: scenario.name }),
+        "success",
+      );
     } else if (action.startsWith("add-to-scenario:")) {
       const scenarioId = action.slice("add-to-scenario:".length);
       const scenario = testing.scenario(scenarioId);
       if (scenario) {
         testing.addRequestToScenario(scenarioId, { collectionId, requestId: item.id });
-        ws.showToast(`Added "${item.name}" to "${scenario.name}"`, "success");
+        ws.showToast(
+          t("sidebar.addedNameToName2", { name: item.name, name2: scenario.name }),
+          "success",
+        );
       }
     } else if (action === "delete") {
       ws.deleteCollectionRequest(collectionId, item.id);
-      ws.showToast(`Deleted "${item.name}"`, "info");
+      ws.showToast(
+        t("sidebar.deletedName", { name: item.name }),
+        "info",
+      );
     }
   }
 
@@ -565,29 +616,35 @@ export function Sidebar() {
 
   function promptNewEnvironment() {
     ws.openPromptModal({
-      title: "New Environment",
-      label: "Environment Name",
+      title: t("sidebar.envs.newTitle"),
+      label: t("sidebar.envs.nameLabel"),
       initialValue: "",
-      placeholder: "e.g. Production, Staging",
-      submitLabel: "Create",
+      placeholder: t("sidebar.envs.namePlaceholder"),
+      submitLabel: t("common.create"),
       onSubmit: (name) => {
         const created = ws.createEnvironment(name);
         selectedEnvId.set(created.id);
-        ws.showToast(`Created environment "${created.name}"`, "success");
+        ws.showToast(
+          t("sidebar.createdEnvironmentName", { name: created.name }),
+          "success",
+        );
       },
     });
   }
 
   function promptRenameEnvironment(env: Environment) {
     ws.openPromptModal({
-      title: "Rename Environment",
-      label: "Environment Name",
+      title: t("sidebar.envs.renameTitle"),
+      label: t("sidebar.envs.nameLabel"),
       initialValue: env.name,
-      placeholder: "Environment name",
-      submitLabel: "Rename",
+      placeholder: t("sidebar.envs.nameLabel"),
+      submitLabel: t("common.rename"),
       onSubmit: (name) => {
         ws.renameEnvironment(env.id, name);
-        ws.showToast(`Renamed environment to "${name}"`, "success");
+        ws.showToast(
+          t("sidebar.renamedEnvironmentToName", { name }),
+          "success",
+        );
       },
     });
   }
@@ -637,13 +694,13 @@ export function Sidebar() {
   const searchPlaceholder = () => {
     switch (ws.sidebarSection()) {
       case "history":
-        return "Filter history...";
+        return t("sidebar.search.history");
       case "environments":
-        return "Filter environments & vars...";
+        return t("sidebar.search.environments");
       case "testing":
-        return "Filter scenarios, data & runs...";
+        return t("sidebar.search.testing");
       default:
-        return "Filter collections & requests...";
+        return t("sidebar.search.collections");
     }
   };
 
@@ -659,8 +716,8 @@ export function Sidebar() {
       {/* Segmented Section Tabs (NO indicatorClass on macOS 13!) */}
       <Tabs
         orientation="horizontal"
-        accessibilityLabel="Sidebar sections"
-        class="flex-row border-b border-border px-1.5 pt-1.5 gap-1"
+        accessibilityLabel={t("sidebar.sectionsLabel")}
+        class="flex-row items-center justify-between border-b border-border px-1 pt-1.5 gap-0.5"
       >
         <Tab
           testID="sidebar-tab-collections"
@@ -669,9 +726,11 @@ export function Sidebar() {
             actionMenu.set(null);
             ws.setSidebarSection("collections");
           }}
-          class="flex-1 flex-row items-center justify-center gap-1 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-card"
+          class="min-w-0 shrink overflow-hidden flex-row items-center justify-center gap-1 px-1.5 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-card"
         >
-          <Text class="text-xs font-medium text-foreground">Collections</Text>
+          <Text class="text-[11px] font-medium text-foreground line-clamp-1">
+            {t("sidebar.tab.collections")}
+          </Text>
         </Tab>
         <Tab
           testID="sidebar-tab-history"
@@ -680,18 +739,20 @@ export function Sidebar() {
             actionMenu.set(null);
             ws.setSidebarSection("history");
           }}
-          class="flex-1 flex-row items-center justify-center gap-1 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-card"
+          class="min-w-0 shrink overflow-hidden flex-row items-center justify-center gap-1 px-1.5 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-card"
         >
-          <Text class="text-xs font-medium text-foreground">History</Text>
+          <Text class="text-[11px] font-medium text-foreground line-clamp-1">
+            {t("sidebar.tab.history")}
+          </Text>
           <View
             class={
               ws.history().length > 0
-                ? "rounded-full bg-muted px-1.5 py-0.5"
+                ? "rounded-full bg-muted px-1 py-0"
                 : "hidden"
             }
           >
             <Text class="text-[9px] font-mono text-muted-foreground">
-              {String(ws.history().length)}
+              {formatBadgeCount(ws.history().length)}
             </Text>
           </View>
         </Tab>
@@ -702,18 +763,20 @@ export function Sidebar() {
             actionMenu.set(null);
             ws.setSidebarSection("environments");
           }}
-          class="flex-1 flex-row items-center justify-center gap-1 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-card"
+          class="min-w-0 shrink overflow-hidden flex-row items-center justify-center gap-1 px-1.5 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-card"
         >
-          <Text class="text-xs font-medium text-foreground">Envs</Text>
+          <Text class="text-[11px] font-medium text-foreground line-clamp-1">
+            {t("sidebar.tab.environments")}
+          </Text>
           <View
             class={
               ws.environments().length > 0
-                ? "rounded-full bg-muted px-1.5 py-0.5"
+                ? "rounded-full bg-muted px-1 py-0"
                 : "hidden"
             }
           >
             <Text class="text-[9px] font-mono text-muted-foreground">
-              {String(ws.environments().length)}
+              {formatBadgeCount(ws.environments().length)}
             </Text>
           </View>
         </Tab>
@@ -724,9 +787,11 @@ export function Sidebar() {
             actionMenu.set(null);
             ws.setSidebarSection("testing");
           }}
-          class="flex-1 flex-row items-center justify-center gap-1 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-card"
+          class="min-w-0 shrink overflow-hidden flex-row items-center justify-center gap-1 px-1.5 py-1.5 rounded-t border-b-2 border-transparent selected:border-primary selected:bg-card"
         >
-          <Text class="text-xs font-medium text-foreground">Tests</Text>
+          <Text class="text-[11px] font-medium text-foreground line-clamp-1">
+            {t("sidebar.tab.testing")}
+          </Text>
         </Tab>
       </Tabs>
 
@@ -743,7 +808,7 @@ export function Sidebar() {
         />
         <Button
           testID="sidebar-search-clear"
-          accessibilityLabel="Clear filter"
+          accessibilityLabel={t("sidebar.search.clear")}
           onPress={() => ws.setSidebarSearch("")}
           class={
             ws.sidebarSearch().length > 0
@@ -765,12 +830,12 @@ export function Sidebar() {
       >
         <View class="flex-row items-center justify-between px-2.5 py-1.5 border-b border-border/60">
           <Text class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-            Collections
+            {t("sidebar.collections.title")}
           </Text>
           <View class="flex-row items-center gap-1">
             <AppButton
               testID="sidebar-new-collection-btn"
-              label="+ New"
+              label={t("common.new")}
               variant="secondary"
               size="xs"
               onPress={promptNewCollection}
@@ -788,22 +853,24 @@ export function Sidebar() {
           }
         >
           <Text class="text-xs font-semibold text-foreground text-center">
-            {normalizedQuery() ? "No matching items" : "No collections yet"}
+            {normalizedQuery()
+              ? t("sidebar.collections.emptyMatching")
+              : t("sidebar.collections.empty")}
           </Text>
           <Text class="text-[11px] text-muted-foreground text-center">
             {normalizedQuery()
-              ? "Try a different search filter."
-              : "Create a collection or import a Postman v2.1 JSON file."}
+              ? t("sidebar.collections.emptyMatchingHint")
+              : t("sidebar.collections.emptyHint")}
           </Text>
           <View class={normalizedQuery() ? "hidden" : "flex-row items-center gap-1.5 pt-1"}>
             <AppButton
-              label="+ Create Collection"
+              label={t("sidebar.collections.createBtn")}
               variant="primary"
               size="xs"
               onPress={promptNewCollection}
             />
             <AppButton
-              label="Migrate from Postman"
+              label={t("sidebar.migrateFromPostman")}
               variant="secondary"
               size="xs"
               onPress={() => ws.openMigrationWizard()}
@@ -1091,7 +1158,9 @@ export function Sidebar() {
                 onPress={() => handleMenuAction("new-request")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-popover-foreground">New Request</Text>
+                <Text class="text-xs text-popover-foreground">
+                  {t("sidebar.newRequest")}
+                </Text>
               </Button>
               <Button
                 testID="col-action-new-ws"
@@ -1099,7 +1168,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-teal-400 font-medium">
-                  New WebSocket
+                  {t("sidebar.newWebsocket")}
                 </Text>
               </Button>
               <Button
@@ -1107,7 +1176,9 @@ export function Sidebar() {
                 onPress={() => handleMenuAction("new-folder")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-popover-foreground">New Folder</Text>
+                <Text class="text-xs text-popover-foreground">
+                  {t("sidebar.collections.newFolderTitle")}
+                </Text>
               </Button>
               <Button
                 testID="col-action-scripts"
@@ -1115,7 +1186,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-popover-foreground">
-                  Scripts & Variables
+                  {t("sidebar.scriptsVariables")}
                 </Text>
               </Button>
               <Button
@@ -1123,14 +1194,18 @@ export function Sidebar() {
                 onPress={() => handleMenuAction("run")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-emerald-400 font-medium">Run Collection…</Text>
+                <Text class="text-xs text-emerald-400 font-medium">
+                  {t("sidebar.menu.runCollection")}
+                </Text>
               </Button>
               <Button
                 testID="col-action-loadtest"
                 onPress={() => handleMenuAction("loadtest")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-popover-foreground">Load Test…</Text>
+                <Text class="text-xs text-popover-foreground">
+                  {t("sidebar.menu.loadTest")}
+                </Text>
               </Button>
               <Button
                 testID="col-action-rename"
@@ -1138,7 +1213,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-popover-foreground">
-                  Rename Collection
+                  {t("sidebar.collections.renameTitle")}
                 </Text>
               </Button>
               <Button
@@ -1147,7 +1222,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-popover-foreground">
-                  Export Postman v2.1
+                  {t("sidebar.exportPostmanV21")}
                 </Text>
               </Button>
               <View class="h-px bg-border my-1" />
@@ -1157,7 +1232,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-destructive/20"
               >
                 <Text class="text-xs text-rose-400 font-medium">
-                  Delete Collection
+                  {t("sidebar.deleteCollection")}
                 </Text>
               </Button>
             </View>
@@ -1171,7 +1246,9 @@ export function Sidebar() {
                 onPress={() => handleMenuAction("new-request")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-popover-foreground">New Request</Text>
+                <Text class="text-xs text-popover-foreground">
+                  {t("sidebar.newRequest")}
+                </Text>
               </Button>
               <Button
                 testID="fld-action-new-ws"
@@ -1179,7 +1256,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-teal-400 font-medium">
-                  New WebSocket
+                  {t("sidebar.newWebsocket")}
                 </Text>
               </Button>
               <Button
@@ -1188,7 +1265,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-popover-foreground">
-                  New Subfolder
+                  {t("sidebar.collections.newSubfolderTitle")}
                 </Text>
               </Button>
               <Button
@@ -1196,21 +1273,27 @@ export function Sidebar() {
                 onPress={() => handleMenuAction("scripts")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-popover-foreground">Scripts</Text>
+                <Text class="text-xs text-popover-foreground">
+                  {t("sidebar.scripts")}
+                </Text>
               </Button>
               <Button
                 testID="fld-action-run"
                 onPress={() => handleMenuAction("run")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-emerald-400 font-medium">Run Folder…</Text>
+                <Text class="text-xs text-emerald-400 font-medium">
+                  {t("sidebar.menu.runFolder")}
+                </Text>
               </Button>
               <Button
                 testID="fld-action-loadtest"
                 onPress={() => handleMenuAction("loadtest")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-popover-foreground">Load Test…</Text>
+                <Text class="text-xs text-popover-foreground">
+                  {t("sidebar.menu.loadTest")}
+                </Text>
               </Button>
               <Button
                 testID="fld-action-rename"
@@ -1218,7 +1301,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-popover-foreground">
-                  Rename Folder
+                  {t("sidebar.collections.renameFolderTitle")}
                 </Text>
               </Button>
               <View class="h-px bg-border my-1" />
@@ -1228,7 +1311,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-destructive/20"
               >
                 <Text class="text-xs text-rose-400 font-medium">
-                  Delete Folder
+                  {t("sidebar.deleteFolder")}
                 </Text>
               </Button>
             </View>
@@ -1242,14 +1325,18 @@ export function Sidebar() {
                 onPress={() => handleMenuAction("open")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-popover-foreground">Open in Tab</Text>
+                <Text class="text-xs text-popover-foreground">
+                  {t("sidebar.menu.openInTab")}
+                </Text>
               </Button>
               <Button
                 testID="req-action-duplicate"
                 onPress={() => handleMenuAction("duplicate")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-popover-foreground">Duplicate</Text>
+                <Text class="text-xs text-popover-foreground">
+                  {t("common.duplicate")}
+                </Text>
               </Button>
               <Button
                 testID="req-action-rename"
@@ -1257,12 +1344,12 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-popover-foreground">
-                  Rename Request
+                  {t("sidebar.collections.renameRequestTitle")}
                 </Text>
               </Button>
               <View class="h-px bg-border my-1" />
               <Text class="px-2.5 pt-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
-                Add to Scenario
+                {t("sidebar.menu.addToScenario")}
               </Text>
               {ADD_TO_SCENARIO_SLOTS.map((slot) => (
                 <Button
@@ -1287,7 +1374,9 @@ export function Sidebar() {
                 onPress={() => handleMenuAction("new-scenario")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
-                <Text class="text-xs text-primary">New Scenario with This Request</Text>
+                <Text class="text-xs text-primary">
+                  {t("sidebar.newScenarioWithThisRequest")}
+                </Text>
               </Button>
               <View class="h-px bg-border my-1" />
               <Button
@@ -1296,7 +1385,7 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-destructive/20"
               >
                 <Text class="text-xs text-rose-400 font-medium">
-                  Delete Request
+                  {t("sidebar.deleteRequest")}
                 </Text>
               </Button>
             </View>
@@ -1325,17 +1414,17 @@ export function Sidebar() {
       >
         <View class="flex-row items-center justify-between px-2.5 py-1.5 border-b border-border/60">
           <Text class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-            {`History (${ws.history().length})`}
+            {`${t("sidebar.history.title")} (${ws.history().length})`}
           </Text>
           <AppButton
             testID="history-clear-btn"
-            label="Clear"
+            label={t("sidebar.history.clear")}
             variant="danger"
             size="xs"
             disabled={ws.history().length === 0}
             onPress={() => {
               ws.clearHistory();
-              ws.showToast("History cleared", "info");
+              ws.showToast(t("sidebar.historyCleared"), "info");
             }}
           />
         </View>
@@ -1350,13 +1439,13 @@ export function Sidebar() {
         >
           <Text class="text-xs font-semibold text-foreground text-center">
             {ws.history().length === 0
-              ? "No request history yet"
-              : "No matching history"}
+              ? t("sidebar.history.empty")
+              : t("sidebar.history.emptyMatching")}
           </Text>
           <Text class="text-[11px] text-muted-foreground text-center">
             {ws.history().length === 0
-              ? "Send a request to record it here for 1-click replay."
-              : "Try a different filter query."}
+              ? t("sidebar.sendARequestToRecordIt")
+              : t("sidebar.tryADifferentFilterQuery")}
           </Text>
         </View>
 
@@ -1407,18 +1496,18 @@ export function Sidebar() {
                       </Text>
                     </View>
                     <Text class="text-[10px] text-muted-foreground">
-                      {formatRelativeTime(entry().timestamp)}
+                      {formatRelativeTimeLocalized(entry().timestamp)}
                     </Text>
                   </View>
                   <Text class="text-[11px] font-mono text-sidebar-foreground line-clamp-1">
-                    {formatShortUrl(entry().url)}
+                    {formatShortUrl(entry().url, t("common.noUrl"))}
                   </Text>
                 </Button>
 
                 <Button
                   testID={`history-del-${index()}`}
-                  accessibilityLabel="Delete history item"
-                  tooltip="Remove from history"
+                  accessibilityLabel={t("sidebar.deleteHistoryItem")}
+                  tooltip={t("sidebar.removeFromHistory")}
                   onPress={() => ws.deleteHistoryEntry(entry().id)}
                   class="w-6 h-6 items-center justify-center rounded hover:bg-destructive/20"
                 >
@@ -1442,11 +1531,11 @@ export function Sidebar() {
         <View class="flex-col flex-[2] min-h-[120px] border-b border-border">
           <View class="flex-row items-center justify-between px-2.5 py-1.5 border-b border-border/60">
             <Text class="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              Environments
+              {t("sidebar.envs.title")}
             </Text>
             <AppButton
               testID="env-new-btn"
-              label="+ New"
+              label={t("common.new")}
               variant="secondary"
               size="xs"
               onPress={promptNewEnvironment}
@@ -1457,7 +1546,7 @@ export function Sidebar() {
           <View class="px-1.5 pt-1.5">
             <Button
               testID="env-select-globals"
-              accessibilityLabel="Edit global variables"
+              accessibilityLabel={t("sidebar.editGlobalVariables")}
               onPress={() => selectedEnvId.set(GLOBALS_TARGET_ID)}
               class={`flex-row items-center justify-between rounded border px-2 py-1.5 ${
                 isEditingGlobals()
@@ -1470,7 +1559,7 @@ export function Sidebar() {
                   G
                 </Text>
                 <Text class="text-xs font-semibold text-foreground">
-                  Globals
+                  {t("sidebar.envs.globals")}
                 </Text>
               </View>
               <Text class="text-[10px] font-mono text-muted-foreground">
@@ -1489,12 +1578,12 @@ export function Sidebar() {
           >
             <Text class="text-xs font-semibold text-foreground text-center">
               {ws.environments().length === 0
-                ? "No environments"
-                : "No matching environments"}
+                ? t("sidebar.noEnvironments")
+                : t("sidebar.noMatchingEnvironments")}
             </Text>
             <View class={ws.environments().length === 0 ? "pt-1" : "hidden"}>
               <AppButton
-                label="+ Create Environment"
+                label={t("sidebar.createEnvironment")}
                 variant="primary"
                 size="xs"
                 onPress={promptNewEnvironment}
@@ -1556,8 +1645,8 @@ export function Sidebar() {
                       selectedEnvId.set(env().id);
                       ws.showToast(
                         nextId
-                          ? `Activated "${env().name}"`
-                          : "Deactivated environment",
+                          ? t("sidebar.activatedName", { name: env().name })
+                          : t("sidebar.deactivatedEnvironment"),
                         "info",
                       );
                     }}
@@ -1572,14 +1661,14 @@ export function Sidebar() {
                         isActive() ? "text-emerald-400" : "text-muted-foreground"
                       }`}
                     >
-                      {isActive() ? "Active" : "Use"}
+                      {isActive() ? t("sidebar.envs.active") : t("sidebar.use")}
                     </Text>
                   </Button>
 
                   <Button
                     testID={`env-rename-${index()}`}
                     accessibilityLabel={`Rename ${env().name}`}
-                    tooltip="Rename environment"
+                    tooltip={t("sidebar.envs.renameTitle")}
                     onPress={() => promptRenameEnvironment(env())}
                     class="w-5 h-5 items-center justify-center rounded hover:bg-accent"
                   >
@@ -1589,11 +1678,14 @@ export function Sidebar() {
                   <Button
                     testID={`env-delete-${index()}`}
                     accessibilityLabel={`Delete ${env().name}`}
-                    tooltip="Delete environment"
+                    tooltip={t("sidebar.deleteEnvironment")}
                     onPress={() => {
                       const deletedName = env().name;
                       ws.deleteEnvironment(env().id);
-                      ws.showToast(`Deleted "${deletedName}"`, "info");
+                      ws.showToast(
+                        t("sidebar.deletedDeletedname", { deletedName }),
+                        "info",
+                      );
                     }}
                     class="w-5 h-5 items-center justify-center rounded hover:bg-destructive/20"
                   >
@@ -1611,15 +1703,15 @@ export function Sidebar() {
             <View class="flex-row items-center gap-1.5 flex-1">
               <Text class="text-[11px] font-semibold text-foreground line-clamp-1">
                 {isEditingGlobals()
-                  ? "Global Variables"
+                  ? t("sidebar.envs.globalVariables")
                   : selectedEnv()
-                    ? `${selectedEnv()!.name} Variables`
-                    : "Variables"}
+                    ? t("sidebar.nameVariables", { name: selectedEnv()!.name })
+                    : t("sidebar.envs.variablesTitle")}
               </Text>
             </View>
             <AppButton
               testID="env-add-var-btn"
-              label="+ Var"
+              label={t("sidebar.var")}
               variant="secondary"
               size="xs"
               disabled={!isEditingGlobals() && !selectedEnv()}
@@ -1638,8 +1730,8 @@ export function Sidebar() {
           >
             <Text class="text-xs text-muted-foreground text-center">
               {!isEditingGlobals() && !selectedEnv()
-                ? "Select or create an environment to edit variables."
-                : "No variables yet. Click + Var to add one."}
+                ? t("sidebar.selectOrCreateAnEnvironmentTo")
+                : t("sidebar.noVariablesYetClickVarTo")}
             </Text>
           </View>
 
@@ -1683,7 +1775,7 @@ export function Sidebar() {
                   <Input
                     testID={`env-var-key-${index()}`}
                     value={variable().key}
-                    placeholder="VARIABLE_KEY"
+                    placeholder={t("sidebar.text")}
                     autoCapitalize="none"
                     autoCorrect={false}
                     onChange={({ value }) =>
@@ -1695,13 +1787,13 @@ export function Sidebar() {
                     testID={`env-var-secret-${index()}`}
                     accessibilityLabel={
                       variable().secret
-                        ? "Unmask secret value"
-                        : "Mask as secret"
+                        ? t("sidebar.unmaskSecretValue")
+                        : t("sidebar.maskAsSecret")
                     }
                     tooltip={
                       variable().secret
-                        ? "Secret masked — click to show"
-                        : "Plaintext — click to mask"
+                        ? t("sidebar.secretMaskedClickToShow")
+                        : t("sidebar.plaintextClickToMask")
                     }
                     onPress={() =>
                       updateEnvVar(variable().id, {
@@ -1726,8 +1818,8 @@ export function Sidebar() {
                   </Button>
                   <Button
                     testID={`env-var-del-${index()}`}
-                    accessibilityLabel="Delete variable"
-                    tooltip="Delete variable"
+                    accessibilityLabel={t("sidebar.deleteVariable")}
+                    tooltip={t("sidebar.deleteVariable")}
                     onPress={() => deleteEnvVar(variable().id)}
                     class="w-5 h-5 items-center justify-center rounded hover:bg-destructive/20"
                   >
@@ -1740,7 +1832,7 @@ export function Sidebar() {
                   testID={`env-var-value-${index()}`}
                   value={variable().value}
                   masked={variable().secret}
-                  placeholder="Value"
+                  placeholder={t("common.value")}
                   autoCapitalize="none"
                   autoCorrect={false}
                   onChange={({ value }) =>
