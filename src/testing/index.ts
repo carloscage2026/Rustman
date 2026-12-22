@@ -9,6 +9,7 @@ export * from "./repository";
 export * from "./runner";
 export * from "./scenarioOps";
 export * from "./redact";
+export * from "./editHistory";
 
 export const TestingContext = context<TestingStore | null>(null);
 

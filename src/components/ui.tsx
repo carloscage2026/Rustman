@@ -254,7 +254,7 @@ export interface DropdownOption {
  * NSView from superview (avoiding macOS 13.7.8 `displayLinkWithTarget:` crashes),
  * while supporting arbitrarily large lists without a hard slot cap.
  */
-function useGrowOnlySlots(getLength: () => number, initialMin = 8) {
+export function useGrowOnlySlots(getLength: () => number, initialMin = 8) {
   const highWater = signal(Math.max(initialMin, untracked(getLength)));
   effect(() => {
     const len = getLength();

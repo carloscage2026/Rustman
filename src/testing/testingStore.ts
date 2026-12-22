@@ -419,6 +419,7 @@ export function createTestingStore(options: TestingStoreOptions): TestingStore {
             ...(options.authRuntime ? { authRuntime: options.authRuntime } : {}),
             ...(options.checks !== undefined ? { checks: options.checks } : {}),
             loadDataFile: (fileId) => repo.getDataFile(fileId),
+            scenario: (id) => scenarioById().get(id) ?? null,
             commitVariables: (bundle, target) => ws.commitVariableMutations(bundle, target),
             repository: repo,
             ...(options.scriptTimeoutMs !== undefined ? { scriptTimeoutMs: options.scriptTimeoutMs } : {}),

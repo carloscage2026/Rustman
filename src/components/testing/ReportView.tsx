@@ -10,11 +10,13 @@
 import { Clipboard, computed, effect, List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { formatByteSize, formatDuration } from "../../engine/format";
-import { averageResponseMs, passRate, useTesting } from "../../testing";
+import { averageResponseMs, describeCondition, passRate, resolveStepRequest, stepLabel, useTesting } from "../../testing";
 import type { ReportExportFormat, RunReport, RunStatus, StepOutcome, StepResult, StepResultDetail } from "../../testing";
 import { useWorkspace } from "../../types/contracts";
 import { AppButton, DropdownMenu, EmptyState, MethodBadge } from "../ui";
 import { TestResultsPanel } from "../TestResultsPanel";
+import type { CanvasView, StepRunStatus } from "../workflow/canvas/WorkflowCanvas";
+import { WorkflowCanvas } from "../workflow/canvas/WorkflowCanvas";
 
 const PAGE_SIZE = 500;
 const ALL_ITERATIONS = "all";
@@ -87,6 +89,8 @@ export function ReportView() {
   const detail = signal<StepResultDetail | null>(null);
   const lastExport = signal<string | null>(null);
   const showConsole = signal(false);
+  const asCanvas = signal(false);
+  const canvasView = signal<CanvasView>({ zoom: 0.75, panX: 0, panY: 0 });
 
   const report = computed<RunReport | null>(() => live()?.report ?? stored());
   const isRunning = computed(() => report()?.status === "running");
@@ -154,6 +158,24 @@ export function ReportView() {
     const out = [{ value: ALL_ITERATIONS, label: "All iterations" }];
     for (let i = 0; i < Math.min(count, 500); i += 1) out.push({ value: String(i), label: `Iteration ${i + 1}` });
     return out;
+  });
+
+  /** The scenario a scenario run ran (as it is saved now), for the canvas view. */
+  const canvasScenario = computed(() => {
+    const r = report();
+    return r && r.sourceKind === "scenario" ? testing.scenario(r.sourceId) : null;
+  });
+  const canvasStatus = computed(() => {
+    const map = new Map<string, StepRunStatus>();
+    for (const s of steps()) {
+      const st = map.get(s.stepId) ?? { passed: 0, failed: 0, errors: 0, skipped: 0 };
+      if (s.outcome === "passed") st.passed += 1;
+      else if (s.outcome === "failed") st.failed += 1;
+      else if (s.outcome === "error") st.errors += 1;
+      else st.skipped += 1;
+      map.set(s.stepId, st);
+    }
+    return map;
   });
 
   const selectedStep = computed(() => {
@@ -331,6 +353,10 @@ export function ReportView() {
 
         {/* Filters */}
         <View class="flex-row items-center gap-2">
+          <View class={canvasScenario() ? "flex-row rounded border border-border" : "hidden"}>
+            <AppButton testID="report-view-list" label="Steps" size="xs" variant={asCanvas() ? "ghost" : "primary"} onPress={() => asCanvas.set(false)} />
+            <AppButton testID="report-view-canvas" label="Canvas" size="xs" variant={asCanvas() ? "primary" : "ghost"} onPress={() => asCanvas.set(true)} />
+          </View>
           <AppButton testID="report-filter-all" label="All Steps" size="xs" variant={filter() === "all" ? "primary" : "ghost"} onPress={() => filter.set("all")} />
           <AppButton testID="report-filter-failed" label="Failed & Errors" size="xs" variant={filter() === "failed" ? "primary" : "ghost"} onPress={() => filter.set("failed")} />
           <DropdownMenu
@@ -352,6 +378,31 @@ export function ReportView() {
             size="xs"
             class={live() ? "" : "hidden"}
             onPress={() => showConsole.update((v) => !v)}
+          />
+        </View>
+
+        {/* The scenario's flow with each step's results (scenario runs) */}
+        <View class={asCanvas() && canvasScenario() ? "flex-col h-[360px]" : "hidden"}>
+          <WorkflowCanvas
+            steps={canvasScenario()?.steps ?? []}
+            collapsed={new Set()}
+            selectedId={null}
+            label={(step) => stepLabel(step, ws.collections(), testing.scenarios())}
+            summary={(step) => (step.kind === "if" ? describeCondition(step.condition) : "")}
+            requestInfo={(step) => resolveStepRequest(step, ws.collections())}
+            status={(id) => canvasStatus().get(id) ?? null}
+            runningStepId={live()?.current?.stepId ?? null}
+            view={canvasView()}
+            onViewChange={(v) => canvasView.set(v)}
+            onSelect={(id) => {
+              const first = steps().find((s) => s.stepId === id);
+              if (first) select(first);
+            }}
+            onToggleCollapse={() => undefined}
+            onInsert={() => undefined}
+            onAddBranch={() => undefined}
+            onMove={() => undefined}
+            readOnly
           />
         </View>
 

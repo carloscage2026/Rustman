@@ -32,6 +32,8 @@ Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS eng
 - **Run Settings:** environment (the active one, a fixed one, or none), iterations (up to 10,000), a delay between requests, what a failure does (continue, stop the iteration, stop the run), whether the run's global, collection and environment variable values are kept afterwards, an empty cookie jar or a copy of the workspace cookies (runs never write cookies back), and which steps keep a request/response snapshot.
 - **Data-Driven Runs:** Import a CSV (RFC 4180: quotes, escapes, line breaks in fields, BOM) or a JSON array of objects as a data file; each iteration gets one row as `{{column}}` variables and `pm.iterationData`, and the last row repeats when there are more iterations than rows. Data files are stored in the database, so runs do not depend on files on disk.
 - **Test Scenarios:** The sidebar's **Tests** section holds scenarios: ordered, nestable groups of request steps. A step references a saved request (always the current version, in its collection's scope) or keeps a copy to edit; it adds case variables (for that step only, over data and environment values), its own assertions and extractors, and retries. **Save as Scenario** turns a collection run into one; a request's ⋯ menu adds it to a scenario. Variables flow from step to step through the run.
+- **Workflows:** Scenarios take control blocks besides requests and groups: **If / Else** (compare `{{templates}}` with the assertion operators, all or any of them, or a JS expression in the script sandbox), **Loop** (a number of times, for each item of a variable's JSON array, a JSONPath of the last response or the data file's rows, or while a condition holds; `{{$loop.index}}`, `{{item}}` and `{{item.field}}`, an exit condition and a pass limit), **Parallel** (branches that run at once with their own `pm.variables`, joined in branch order; environment and global variables are shared), **Delay**, **Script** (pm API with the last response), **Set Variables** and **Run Scenario** (another scenario's steps with the caller's variables; at most 10 deep, cycles refused). Runs stop at 100,000 steps or the maximum run time.
+- **Workflow Canvas:** Scenarios open on a structured canvas: the flow laid out top-down (if/else and parallel blocks as columns between fork and join bars, loops and groups as frames, collapsible), with **+** points to insert requests or blocks, drag a card to move it, right-click for enable/disable, duplicate, wrap and delete, pan by dragging the background or scrolling, zoom with the buttons, Command + scroll or a pinch. A list view edits the same tree. Both share one undo history (⌘Z / ⇧⌘Z) and keyboard shortcuts (Delete, ⌘D, ⌘C / ⌘V, arrows). The canvas shows the latest run's results on each step, and a scenario run's report can switch to it.
 - **Reports:** Runs show live progress and keep a report: totals, pass rate, per-step status, timings, tests, script errors and (for failed steps by default) the request and response with `Authorization`, cookies, tokens and signatures masked. Filter by failed steps or iteration, and export a self-contained **HTML** page, **JUnit XML** (one test suite per iteration) or **JSON**, written by the Rust extension straight from the database to `~/.rustman/exports/`. The newest 500 reports are kept (adjustable in the Storage dialog).
 
 ### Local Persistence & Organization
@@ -71,6 +73,7 @@ Rustman/
 ├── ext/rustman-native/src/checks/         # JSONPath / regex / JSON Schema assertions & extractors
 ├── ext/rustman-native/src/auth/           # Digest, SigV4, Hawk, OAuth 1.0a, JWT signing & OAuth loopback listener
 ├── ext/rustman-native/src/report/         # HTML / JUnit XML / JSON run report rendering
+├── src/components/workflow/               # Workflow canvas (layout, slot-pooled views) & block settings
 ├── ext/rustman-native/src/repo/testing.rs # Scenarios, data files & paged run reports (schema v3)
 ├── tsconfig.json                          # Extends generated .nsh/tsconfig.json
 └── src/
@@ -87,7 +90,8 @@ Rustman/
     ├── testing/
     │   ├── runner.ts                      # Headless run executor: iterations, data rows, retries, failure policy
     │   ├── collectionRun.ts               # Collection run order, selection & save as scenario
-    │   ├── scenarioOps.ts                 # Immutable step tree edits
+    │   ├── scenarioOps.ts                 # Immutable step tree edits, labels, validation & cycle checks
+    │   ├── editHistory.ts                 # Undo / redo with coalesced edits
     │   ├── dataFile.ts                    # CSV / JSON data file parsing
     │   ├── redact.ts                      # Secret masking for reports
     │   ├── repository.ts                  # SQLite & StoreAdapter storage of scenarios and reports

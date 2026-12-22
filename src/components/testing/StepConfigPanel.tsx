@@ -28,6 +28,8 @@ function clampText(text: string, min: number, max: number): number | null {
 
 export function StepConfigPanel(props: {
   step: ScenarioStep | null;
+  /** Hides the "No step selected" hint (another panel edits the selected step). */
+  hideEmpty?: boolean;
   onChange: (updater: (step: ScenarioStep) => ScenarioStep) => void;
 }) {
   const ws = useWorkspace();
@@ -76,7 +78,7 @@ export function StepConfigPanel(props: {
 
   return (
     <View testID="step-config" class="flex-col flex-1 gap-2.5">
-      <View class={props.step ? "hidden" : "flex-1"}>
+      <View class={props.step || props.hideEmpty ? "hidden" : "flex-1"}>
         <EmptyState title="No step selected" subtitle="Select a step to edit it, or add a request." />
       </View>
 

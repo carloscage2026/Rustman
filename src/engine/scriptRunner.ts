@@ -36,6 +36,7 @@ import type {
 import {
   HTTP_METHODS,
   cloneRequestDraft,
+  createBlankRequestDraft,
   createEnvVariable,
   createId,
   createKeyValueRow,
@@ -1680,6 +1681,94 @@ async function runDeclarativeChecks(params: {
       source,
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Workflow scripts and conditions (scenario blocks without a request)
+// ---------------------------------------------------------------------------
+
+const CONDITION_KEY = "__rustmanCondition";
+
+export interface WorkflowScriptOptions {
+  /** A script, or with `expression`, a JS expression whose truthiness is the result. */
+  code: string;
+  expression?: boolean;
+  /** Shown as the script's source in test results and the console. */
+  name: string;
+  globals?: EnvVariable[] | Record<string, string>;
+  collectionVariables?: EnvVariable[] | Record<string, string>;
+  environmentVariables?: EnvVariable[] | Record<string, string>;
+  localVariables?: Record<string, string>;
+  iterationData?: Record<string, unknown>;
+  /** `pm.response`: the last response of the run, read only. */
+  response?: HttpResponseData | null;
+  info?: ScriptExecutionInfo;
+  maxScriptSteps?: number;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  scriptTimeoutMs?: number;
+  onConsoleEntry?: (entry: ConsoleEntry) => void;
+  onConsoleClear?: () => void;
+}
+
+export interface WorkflowScriptResult {
+  /** The expression's truthiness (expression mode, when it ran). */
+  value?: boolean;
+  testResults: TestAssertionResult[];
+  scriptErrors: ScriptErrorEntry[];
+  mutations: VariableMutationsBundle;
+  localVariables: Record<string, string>;
+}
+
+/**
+ * Runs a scenario's script block, or evaluates a block's JS condition, in
+ * the scripts' sandbox with the pm API over the run's variables. Variable
+ * writes come back as mutations, as a request's scripts' do.
+ */
+export async function runWorkflowScript(options: WorkflowScriptOptions): Promise<WorkflowScriptResult> {
+  const vars = new ScriptVariableContext(
+    options.globals,
+    options.collectionVariables,
+    options.environmentVariables,
+    options.localVariables,
+    options.iterationData,
+  );
+  const testResults: TestAssertionResult[] = [];
+  const scriptErrors: ScriptErrorEntry[] = [];
+  const code = options.expression
+    ? `pm.variables.set(${JSON.stringify(CONDITION_KEY)}, String(Boolean((\n${options.code}\n))));`
+    : options.code;
+  await runSingleScript({
+    entry: { source: { scope: "request", name: options.name, phase: "test" }, code },
+    vars,
+    workingDraft: createBlankRequestDraft({ name: options.name }),
+    ...(options.response ? { response: options.response } : {}),
+    testResults,
+    scriptErrors,
+    info: options.info ?? {},
+    control: { skipRequest: false },
+    maxSteps: options.maxScriptSteps,
+    signal: options.signal,
+    fetchImpl: options.fetchImpl,
+    timeoutMs: options.scriptTimeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS,
+    onConsoleEntry: options.onConsoleEntry,
+    onConsoleClear: options.onConsoleClear,
+  });
+  const localVariables = mapToRecord(vars.local);
+  let value: boolean | undefined;
+  if (options.expression) {
+    if (Object.prototype.hasOwnProperty.call(localVariables, CONDITION_KEY)) {
+      value = localVariables[CONDITION_KEY] === "true";
+    }
+    delete localVariables[CONDITION_KEY];
+  }
+  return {
+    ...(value !== undefined ? { value } : {}),
+    testResults,
+    scriptErrors,
+    mutations: vars.mutationsBundle(),
+    localVariables,
+  };
 }
 
 // ---------------------------------------------------------------------------

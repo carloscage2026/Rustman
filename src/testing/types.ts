@@ -9,6 +9,7 @@
  */
 
 import type {
+  AssertionOperator,
   AssertionRule,
   ExtractorRule,
   HttpTimingBreakdown,
@@ -17,6 +18,7 @@ import type {
   ResponseHeader,
   ScriptErrorEntry,
   TestAssertionResult,
+  VariableWriteScope,
 } from "../types/models";
 
 export const MAX_ITERATIONS = 10_000;
@@ -69,7 +71,126 @@ export interface GroupStep {
   children: ScenarioStep[];
 }
 
-export type ScenarioStep = RequestStep | GroupStep;
+/** One comparison of a condition: `left` and `right` are templates (`{{var}}`). */
+export interface ConditionRule {
+  id: string;
+  left: string;
+  op: AssertionOperator;
+  right?: string;
+}
+
+/**
+ * When a block's branch or loop runs: rules compared like assertions (all
+ * or any of them), or a JS expression the script sandbox evaluates (with
+ * `pm` and the run's variables).
+ */
+export interface ConditionSpec {
+  mode: "rules" | "expression";
+  combine: "and" | "or";
+  rules: ConditionRule[];
+  expression?: string;
+}
+
+export interface IfStep {
+  kind: "if";
+  id: string;
+  enabled: boolean;
+  name?: string;
+  condition: ConditionSpec;
+  then: ScenarioStep[];
+  else: ScenarioStep[];
+}
+
+export type LoopMode = "count" | "forEach" | "while";
+/** What a forEach loop walks: a variable holding a JSON array, a JSONPath of the last response, or the data file's rows. */
+export type LoopSourceKind = "variable" | "jsonpath" | "data";
+
+export interface LoopStep {
+  kind: "loop";
+  id: string;
+  enabled: boolean;
+  name?: string;
+  mode: LoopMode;
+  /** Passes of a count loop (a template). */
+  count?: string;
+  source?: { kind: LoopSourceKind; value: string };
+  /** The variable each forEach item is in (default `item`; objects also as `item.<path>`). */
+  itemVariable?: string;
+  /** A while loop runs while this holds (checked before each pass). */
+  condition?: ConditionSpec;
+  /** Leaves the loop after a pass where this holds. */
+  breakCondition?: ConditionSpec | null;
+  maxIterations: number;
+  body: ScenarioStep[];
+}
+
+export interface ParallelStep {
+  kind: "parallel";
+  id: string;
+  enabled: boolean;
+  name?: string;
+  branches: ScenarioStep[][];
+  /** Branches running at once (at least 1). */
+  maxConcurrency: number;
+}
+
+export interface DelayStep {
+  kind: "delay";
+  id: string;
+  enabled: boolean;
+  name?: string;
+  /** Milliseconds (a template). */
+  ms: string;
+}
+
+export interface ScriptStep {
+  kind: "script";
+  id: string;
+  enabled: boolean;
+  name?: string;
+  code: string;
+}
+
+export interface VariableAssignment {
+  id: string;
+  key: string;
+  /** A template. */
+  value: string;
+  scope: VariableWriteScope;
+}
+
+export interface SetVariableStep {
+  kind: "setVariable";
+  id: string;
+  enabled: boolean;
+  name?: string;
+  assignments: VariableAssignment[];
+}
+
+export interface SubScenarioStep {
+  kind: "subScenario";
+  id: string;
+  enabled: boolean;
+  name?: string;
+  scenarioId: string;
+}
+
+export type ScenarioStep =
+  | RequestStep
+  | GroupStep
+  | IfStep
+  | LoopStep
+  | ParallelStep
+  | DelayStep
+  | ScriptStep
+  | SetVariableStep
+  | SubScenarioStep;
+
+export const DEFAULT_LOOP_MAX_ITERATIONS = 100;
+export const MAX_LOOP_ITERATIONS = 10_000;
+export const MAX_SUB_SCENARIO_DEPTH = 10;
+/** Blocks a run may execute (loops of blocks without requests count too). */
+export const MAX_RUN_BLOCKS = 1_000_000;
 export type ScenarioStepKind = ScenarioStep["kind"];
 
 export type FailurePolicy = "continue" | "stopIteration" | "stopRun";

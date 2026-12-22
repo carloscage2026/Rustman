@@ -21,18 +21,43 @@ import { createLegacyTestingRepository, createSqliteTestingRepository } from "./
 import type { RunnerDeps, RunInput } from "./runner";
 import { mergeScopeMutations, runTests } from "./runner";
 import {
+  createConditionRule,
+  createConditionSpec,
+  createDelayStep,
   createGroupStep,
+  createIfStep,
+  createLoopStep,
+  createParallelStep,
   createRequestStep,
+  createScriptStep,
+  createSetVariableStep,
+  createSubScenarioStep,
   duplicateStep,
+  findScenarioCycle,
+  findStep,
   flattenSteps,
   indentStep,
   moveStep,
   outdentStep,
   unwrapGroup,
+  validateSteps,
+  wrapInBlock,
   wrapInGroup,
 } from "./scenarioOps";
+import { createEditHistory } from "./editHistory";
 import { createTestingStore } from "./testingStore";
-import type { RunReport, ScenarioSettings, ScenarioStep, StepResult } from "./types";
+import type {
+  IfStep,
+  LoopStep,
+  ParallelStep,
+  RequestStep,
+  RunReport,
+  Scenario,
+  ScenarioSettings,
+  ScenarioStep,
+  SetVariableStep,
+  StepResult,
+} from "./types";
 import { createDefaultScenarioSettings } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -259,6 +284,12 @@ describe("scenario step tree", () => {
 // Collection runs
 // ---------------------------------------------------------------------------
 
+function outlineLabel(depth: number, step: ScenarioStep): string {
+  if (step.kind === "group") return `${depth}:${step.name}`;
+  if (step.kind === "request") return `${depth}:${step.ref?.requestId}`;
+  return `${depth}:${step.kind}`;
+}
+
 describe("collection run plans", () => {
   const shop = collectionOf(
     [request("health", "Health")],
@@ -287,13 +318,13 @@ describe("collection run plans", () => {
     const config = createCollectionRunConfig({ collectionId: "col1", folderId: null });
     const scenario = scenarioFromCollectionRun(shop, config, "Smoke");
     const outline = flattenSteps(scenario.steps).map(
-      (r) => `${r.depth}:${r.step.kind === "group" ? r.step.name : r.step.ref?.requestId}`,
+      (r) => outlineLabel(r.depth, r.step),
     );
     expect(outline).toEqual(["0:Auth", "1:Tokens", "2:refresh", "1:login", "0:health"]);
 
     const mixed = scenarioFromCollectionRun(shop, { ...config, order: ["refresh", "health", "login"] }, "Mixed");
     const mixedOutline = flattenSteps(mixed.steps).map(
-      (r) => `${r.depth}:${r.step.kind === "group" ? r.step.name : r.step.ref?.requestId}`,
+      (r) => outlineLabel(r.depth, r.step),
     );
     expect(mixedOutline).toEqual(["0:Auth", "1:Tokens", "2:refresh", "0:health", "0:Auth", "1:login"]);
   });
@@ -783,5 +814,267 @@ describe("testing store", () => {
     expect(scenario?.steps.length).toBe(1);
     expect(testing.scenarios().map((s) => s.name)).toEqual(["Ping scenario"]);
     await testing.flush();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Workflow blocks
+// ---------------------------------------------------------------------------
+
+function scenarioRun(steps: ScenarioStep[], extra?: Partial<RunInput>, settings?: Partial<ScenarioSettings>): RunInput {
+  return {
+    source: { kind: "scenario", id: "main", name: "Main" },
+    mode: "scenario",
+    steps,
+    settings: createDefaultScenarioSettings(settings),
+    trigger: "manual",
+    ...extra,
+  };
+}
+
+function ref(requestId: string, overrides?: Partial<RequestStep>): RequestStep {
+  return createRequestStep({ collectionId: "col1", requestId }, overrides);
+}
+
+describe("workflow blocks", () => {
+  test("if/else picks a branch by rules or by a JS expression", async () => {
+    const shop = collectionOf([
+      request("who", "Who", {
+        extractors: [{ id: "x1", enabled: true, source: "jsonpath", expression: "$.role", varName: "role", scope: "local" }],
+      }),
+      request("admin", "Admin"),
+      request("guest", "Guest"),
+    ]);
+    const net = router({
+      "GET /who": () => json(200, { role: "admin" }),
+      "GET /admin": () => json(200, {}),
+      "GET /guest": () => json(200, {}),
+    });
+    const byRules: IfStep = {
+      ...createIfStep(),
+      condition: createConditionSpec({ rules: [createConditionRule({ left: "{{role}}", op: "eq", right: "admin" })] }),
+      then: [ref("admin")],
+      else: [ref("guest")],
+    };
+    const byExpression: IfStep = {
+      ...createIfStep(),
+      condition: createConditionSpec({ mode: "expression", expression: 'pm.variables.get("role") === "guest"' }),
+      then: [ref("admin")],
+      else: [ref("guest")],
+    };
+    const rec = recordResults();
+    const report = await runTests(scenarioRun([ref("who"), byRules, byExpression], { onEvent: rec.onEvent }), makeDeps([shop], net.impl));
+    expect(names(rec.results)).toEqual(["Who", "Admin", "Guest"]);
+    expect(rec.results[1].path[0].startsWith("If {{role}} eq admin")).toBe(true);
+    expect(report.status).toBe("passed");
+
+    const broken: IfStep = {
+      ...createIfStep(),
+      condition: createConditionSpec({ mode: "expression", expression: "notDefined.x" }),
+      then: [ref("admin")],
+      else: [ref("guest")],
+    };
+    const rec2 = recordResults();
+    await runTests(scenarioRun([broken], { onEvent: rec2.onEvent }), makeDeps([shop], net.impl));
+    expect(rec2.results[0].outcome).toBe("error");
+    expect(rec2.results[0].errorMessage).toContain("The condition could not be evaluated");
+    expect(names(rec2.results.slice(1))).toEqual(["Guest"]);
+  });
+
+  test("count, forEach and while loops expose $loop and item variables", async () => {
+    const shop = collectionOf([
+      request("d", "D", { url: "https://api.test/d?i={{$loop.index}}&n={{$loop.iteration}}/{{$loop.count}}" }),
+      request("e", "E", { url: "https://api.test/e?id={{item.id}}&raw={{item}}" }),
+      request("list", "List"),
+      request("f", "F", { url: "https://api.test/f?n={{row.name}}" }),
+    ]);
+    const net = router({
+      "GET /d": () => json(200, {}),
+      "GET /e": () => json(200, {}),
+      "GET /list": () => json(200, { items: [{ name: "a" }, { name: "b" }, { name: "c" }] }),
+      "GET /f": () => json(200, {}),
+    });
+    const count: LoopStep = { ...createLoopStep(), count: "3", body: [ref("d")] };
+    const setIds: SetVariableStep = {
+      ...createSetVariableStep(),
+      assignments: [{ id: "a1", key: "ids", value: '[{"id":7},{"id":8}]', scope: "local" }],
+    };
+    const forEachVar: LoopStep = { ...createLoopStep(), mode: "forEach", source: { kind: "variable", value: "ids" }, body: [ref("e")] };
+    const forEachPath: LoopStep = {
+      ...createLoopStep(),
+      mode: "forEach",
+      itemVariable: "row",
+      source: { kind: "jsonpath", value: "$.items" },
+      breakCondition: createConditionSpec({ rules: [createConditionRule({ left: "{{row.name}}", op: "eq", right: "b" })] }),
+      body: [ref("f")],
+    };
+    const rec = recordResults();
+    await runTests(scenarioRun([count, setIds, forEachVar, ref("list"), forEachPath], { onEvent: rec.onEvent }), makeDeps([shop], net.impl));
+    const urls = net.calls.map((c) => c.url.replace("https://api.test", ""));
+    expect(urls).toEqual([
+      "/d?i=0&n=1/3",
+      "/d?i=1&n=2/3",
+      "/d?i=2&n=3/3",
+      '/e?id=7&raw={"id":7}',
+      '/e?id=8&raw={"id":8}',
+      "/list",
+      "/f?n=a",
+      "/f?n=b",
+    ]);
+    expect(rec.results[1].path).toEqual(["Repeat 3×[1]", "D"]);
+
+    // While: a script counts up; the condition is checked before each pass.
+    const countUp = createScriptStep('pm.variables.set("n", String(Number(pm.variables.get("n") || 0) + 1));');
+    const whileLoop: LoopStep = {
+      ...createLoopStep(),
+      mode: "while",
+      condition: createConditionSpec({ mode: "expression", expression: 'Number(pm.variables.get("n") || 0) < 3' }),
+      body: [countUp, ref("d")],
+    };
+    const runaway: LoopStep = {
+      ...createLoopStep(),
+      mode: "while",
+      maxIterations: 4,
+      condition: createConditionSpec({ mode: "expression", expression: "true" }),
+      body: [ref("d")],
+    };
+    const net2 = router({ "GET /d": () => json(200, {}) });
+    const rec2 = recordResults();
+    await runTests(scenarioRun([whileLoop, runaway], { onEvent: rec2.onEvent }), makeDeps([shop], net2.impl));
+    expect(net2.calls.length).toBe(3 + 4);
+    const limit = rec2.results.find((r) => r.warnings?.some((w) => w.includes("limit of 4 passes")));
+    expect(limit === undefined).toBe(false);
+    expect(rec2.results.filter((r) => r.method === "SCRIPT").length).toBe(3);
+  });
+
+  test("parallel branches run at once and join their variables in branch order", async () => {
+    const shop = collectionOf([request("p1", "P1"), request("p2", "P2"), request("after", "After", { url: "https://api.test/after?v={{a}}{{b}}{{shared}}" })]);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const slow = async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await sleep(20);
+      inFlight -= 1;
+      return json(200, {});
+    };
+    const net = router({ "GET /p1": slow, "GET /p2": slow, "GET /after": () => json(200, {}) });
+    const set = (key: string, value: string, scope: "local" | "global" = "local"): SetVariableStep => ({
+      ...createSetVariableStep(),
+      assignments: [{ id: createId("a"), key, value, scope }],
+    });
+    const parallel: ParallelStep = {
+      ...createParallelStep(),
+      branches: [
+        [ref("p1"), set("a", "1")],
+        [ref("p2"), set("a", "2"), set("b", "2"), set("shared", "S", "global")],
+      ],
+    };
+    const deps = makeDeps([shop], net.impl);
+    await runTests(scenarioRun([parallel, ref("after")]), deps);
+    expect(maxInFlight).toBe(2);
+    expect(net.calls[2].url).toBe("https://api.test/after?v=22S");
+    const commit = deps.commits[0] as { bundle: { globals: { set: Record<string, string> } } };
+    expect(commit.bundle.globals.set).toEqual({ shared: "S" });
+  });
+
+  test("delay waits a template's milliseconds; scripts test the last response and write variables", async () => {
+    const shop = collectionOf([request("a", "A")]);
+    const net = router({ "GET /a": () => json(201, { ok: true }) });
+    const waits: number[] = [];
+    const script = createScriptStep(
+      'pm.test("created", () => pm.expect(pm.response.code).to.equal(201)); pm.environment.set("seen", "yes");',
+    );
+    const deps = makeDeps([shop], net.impl, {
+      sleep: async (ms: number) => {
+        waits.push(ms);
+      },
+    });
+    const rec = recordResults();
+    const report = await runTests(
+      scenarioRun(
+        [
+          { ...createSetVariableStep(), assignments: [{ id: "w", key: "wait", value: "25", scope: "local" }] },
+          createDelayStep("{{wait}}"),
+          ref("a"),
+          script,
+        ],
+        { onEvent: rec.onEvent },
+      ),
+      deps,
+    );
+    expect(waits).toEqual([25]);
+    const scriptResult = rec.results.find((r) => r.method === "SCRIPT");
+    expect(scriptResult?.outcome).toBe("passed");
+    expect(scriptResult?.tests.map((t) => t.name)).toEqual(["created"]);
+    expect(report.totals.testsPassed).toBe(1);
+    const commit = deps.commits[0] as { bundle: { environment: { set: Record<string, string> } } };
+    expect(commit.bundle.environment.set).toEqual({ seen: "yes" });
+  });
+
+  test("sub-scenarios share variables and refuse to run in a circle", async () => {
+    const shop = collectionOf([request("f", "F", { url: "https://api.test/f?v={{fromCaller}}" })]);
+    const net = router({ "GET /f": () => json(200, {}) });
+    const now = Date.now();
+    const child: Scenario = {
+      id: "child",
+      name: "Child",
+      steps: [ref("f"), { ...createSetVariableStep(), assignments: [{ id: "b", key: "back", value: "1", scope: "local" }] }],
+      settings: createDefaultScenarioSettings(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const loopy: Scenario = { ...child, id: "loopy", name: "Loopy", steps: [createSubScenarioStep("loopy")] };
+    const scenarios = new Map([
+      [child.id, child],
+      [loopy.id, loopy],
+    ]);
+    const deps = makeDeps([shop], net.impl, { scenario: (id: string) => scenarios.get(id) ?? null });
+    const rec = recordResults();
+    await runTests(
+      scenarioRun(
+        [
+          { ...createSetVariableStep(), assignments: [{ id: "c", key: "fromCaller", value: "hi", scope: "local" }] },
+          createSubScenarioStep("child"),
+          { ...createIfStep(), condition: createConditionSpec({ rules: [createConditionRule({ left: "{{back}}", op: "eq", right: "1" })] }), then: [createSubScenarioStep("loopy")] },
+        ],
+        { onEvent: rec.onEvent },
+      ),
+      deps,
+    );
+    expect(net.calls[0].url).toBe("https://api.test/f?v=hi");
+    expect(rec.results[0].path).toEqual(['Run "Child"', "↳ Child", "F"].slice(1));
+    const circle = rec.results.find((r) => r.outcome === "error");
+    expect(circle?.errorMessage).toContain("may not run in a circle");
+
+    expect(findScenarioCycle("loopy", [loopy])).toEqual(["loopy", "loopy"]);
+    expect(validateSteps(loopy.steps, [shop], { scenarioId: "loopy", scenarios: [loopy] }).some((p) => p.includes("in a circle"))).toBe(true);
+  });
+
+  test("tree edits reach every slot of a block, and undo/redo restores states", () => {
+    const inner = ref("x");
+    const block: IfStep = { ...createIfStep(), then: [], else: [inner] };
+    const parallel: ParallelStep = { ...createParallelStep(), branches: [[], []] };
+    let steps: ScenarioStep[] = [block, parallel];
+    steps = moveStep(steps, inner.id, { parentId: parallel.id, slot: "branch:1", index: 0 });
+    const moved = findStep(steps, inner.id);
+    expect(moved?.parentId).toBe(parallel.id);
+    expect(moved?.slot).toBe("branch:1");
+    expect(flattenSteps(steps).map((r) => `${r.depth}:${r.slot}`)).toEqual(["0:root", "0:root", "1:branch:1"]);
+    const wrapped = wrapInBlock(steps, parallel.id, "loop");
+    expect(findStep(wrapped.steps, parallel.id)?.slot).toBe("body");
+    expect(unwrapGroup(wrapped.steps, wrapped.blockId!).map((s) => s.kind)).toEqual(["if", "parallel"]);
+
+    let clock = 0;
+    const history = createEditHistory<string>({ now: () => clock });
+    history.record("a", "name");
+    clock = 100;
+    history.record("ab", "name");
+    clock = 5000;
+    history.record("abc");
+    expect(history.undo("abcd")).toBe("abc");
+    expect(history.undo("abc")).toBe("a");
+    expect(history.canUndo()).toBe(false);
+    expect(history.redo("a")).toBe("abc");
   });
 });
