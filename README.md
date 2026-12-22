@@ -201,12 +201,18 @@ Rustman uses NSH 0.8.1's native `nsh/updater` module with **Ed25519 signed manif
      ```bash
      git tag v1.2.0-beta.1 && git push origin v1.2.0-beta.1
      ```
+   - **Windows only** (for when GitHub's macOS runners are unavailable): an annotated tag whose message has a `Platforms: windows` line. The release has no macOS builds, and macOS installs keep their version until a release that has them.
+     ```bash
+     git tag -a v1.2.0 -m "Release v1.2.0" -m "Platforms: windows" && git push origin v1.2.0
+     ```
 
 #### Manual Releases (`workflow_dispatch`)
 Run the **Release** workflow manually from the GitHub Actions tab and choose:
 - `dry-run` — builds all platforms and exercises signed manifest generation without publishing a Release.
 - `beta` — publishes a GitHub Pre-release (auto-appends `-beta.<run_number>` if no suffix is given) and updates the rolling `beta` feed.
 - `stable` — publishes a Latest GitHub Release.
+
+and `platforms`: `all`, or `windows` to leave the macOS builds out.
 
 ---
 
