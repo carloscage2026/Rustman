@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::DbResult;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS collections (
@@ -177,6 +177,19 @@ CREATE INDEX IF NOT EXISTS idx_run_steps_outcome
     ON run_step_results (run_id, outcome, seq);
 "#;
 
+/// Scheduled runs.
+const MIGRATION_V4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at INTEGER,
+    data_json TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+"#;
+
 #[cfg(test)]
 pub fn v1_sql_for_tests() -> String {
     MIGRATION_V1_SQL.to_string()
@@ -204,6 +217,10 @@ pub fn migrate(conn: &mut Connection) -> DbResult<()> {
     if current_version < 3 {
         tx.execute_batch(MIGRATION_V3_SQL)?;
         tx.pragma_update(None, "user_version", 3_i64)?;
+    }
+    if current_version < 4 {
+        tx.execute_batch(MIGRATION_V4_SQL)?;
+        tx.pragma_update(None, "user_version", 4_i64)?;
     }
     tx.commit()?;
     Ok(())

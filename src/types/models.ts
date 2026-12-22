@@ -393,7 +393,8 @@ export type MainView =
   | { kind: "runner"; collectionId: string; folderId: string | null }
   | { kind: "scenario"; scenarioId: string }
   /** A run, live while it runs. */
-  | { kind: "report"; runId: string };
+  | { kind: "report"; runId: string }
+  | { kind: "schedule"; scheduleId: string };
 
 export const REQUEST_VIEW: MainView = { kind: "request" };
 

@@ -5,8 +5,11 @@
  * buttons styled as a segmented control, toggled by class (macOS 13 safe).
  */
 
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
+import { Checkbox } from "nsh/base";
+import { Application, isAvailable as isDesktopAvailable } from "nsh/desktop";
 import { useNetwork } from "../net";
+import { useScheduler } from "../scheduler";
 import type { HttpEnginePreference } from "../net";
 import { useWorkspace } from "../types/contracts";
 import { AppButton } from "./ui";
@@ -29,9 +32,42 @@ const ENGINE_OPTIONS: { value: HttpEnginePreference; label: string; detail: stri
   },
 ];
 
+function Toggle(props: { testID: string; checked: boolean; label: string; disabled?: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <View class="flex-row items-center gap-2">
+      <Checkbox
+        testID={props.testID}
+        checked={props.checked}
+        disabled={props.disabled}
+        onChange={({ checked }) => props.onChange(checked)}
+        accessibilityLabel={props.label}
+        indicatorClass="w-4 h-4 rounded border border-input bg-card items-center justify-center checked:bg-primary checked:border-primary disabled:opacity-40"
+        indicator={<Text class={props.checked ? "text-[10px] font-bold text-primary-foreground" : "text-[10px] opacity-0"}>✓</Text>}
+      />
+      <Text class={props.disabled ? "text-xs text-muted-foreground" : "text-xs text-foreground"}>{props.label}</Text>
+    </View>
+  );
+}
+
 export function SettingsPanel() {
   const ws = useWorkspace();
   const net = useNetwork();
+  const scheduler = useScheduler();
+  const launchAtLogin = signal<boolean | null>(null);
+  if (isDesktopAvailable) {
+    void Application.launchAtLogin()
+      .then((on) => launchAtLogin.set(on))
+      .catch(() => launchAtLogin.set(null));
+  }
+
+  async function setLaunchAtLogin(on: boolean): Promise<void> {
+    try {
+      await Application.setLaunchAtLogin(on);
+      launchAtLogin.set(await Application.launchAtLogin());
+    } catch (err) {
+      ws.showToast(`Login item not changed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
 
   return (
     <View testID="settings-panel" class="flex-col flex-1 gap-4 p-4 bg-background">
@@ -79,6 +115,35 @@ export function SettingsPanel() {
               ? "Requests now use the system network stack."
               : "Requests use the system network stack (Rustman's engine is not available in this build)."}
         </Text>
+      </View>
+
+      <View testID="settings-scheduling" class="flex-col gap-2 rounded-(--radius) border border-border bg-card p-3">
+        <Text class="text-xs font-semibold text-foreground">Scheduled tests</Text>
+        <Toggle
+          testID="settings-keep-running"
+          checked={scheduler.prefs().keepRunningInTray}
+          label="Keep running in the menu bar after the window closes, while schedules are on"
+          onChange={(v) => scheduler.setKeepRunningInTray(v)}
+        />
+        <Toggle
+          testID="settings-launch-at-login"
+          checked={launchAtLogin() === true}
+          disabled={launchAtLogin() === null}
+          label={launchAtLogin() === null ? "Open at login (not available in this build)" : "Open Rustman when you log in"}
+          onChange={(v) => void setLaunchAtLogin(v)}
+        />
+        <View class="flex-row items-center gap-2">
+          <AppButton
+            testID="settings-pause-schedules"
+            label={scheduler.prefs().paused ? "Resume All Schedules" : "Pause All Schedules"}
+            variant="secondary"
+            size="sm"
+            onPress={() => scheduler.setPaused(!scheduler.prefs().paused)}
+          />
+          <Text class="text-[11px] text-muted-foreground">
+            {`${scheduler.schedules().filter((s) => s.enabled).length} of ${scheduler.schedules().length} schedules on${scheduler.prefs().paused ? " · paused" : ""}`}
+          </Text>
+        </View>
       </View>
     </View>
   );

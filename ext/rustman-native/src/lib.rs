@@ -272,6 +272,30 @@ impl SqliteStore {
             .map_err(map_err)
     }
 
+    /// Lists schedules as a JSON array.
+    pub async fn list_schedules(db_path: String) -> Result<String, String> {
+        run_db(move |reg| Ok(serde_json::to_string(&repo::testing::list_schedules(reg.get_or_open(&db_path)?)?)?))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Inserts or updates a schedule (`scheduleJson`: the whole schedule).
+    pub async fn upsert_schedule(db_path: String, schedule_json: String, sort_order: i64) -> Result<(), String> {
+        run_db(move |reg| {
+            let value: serde_json::Value = serde_json::from_str(&schedule_json)?;
+            repo::testing::upsert_schedule(reg.get_or_open(&db_path)?, &value, sort_order)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a schedule (its reports stay).
+    pub async fn delete_schedule(db_path: String, schedule_id: String) -> Result<(), String> {
+        run_db(move |reg| repo::testing::delete_schedule(reg.get_or_open(&db_path)?, &schedule_id))
+            .await
+            .map_err(map_err)
+    }
+
     /// Lists data files without their content, newest first, as JSON.
     pub async fn list_data_files(db_path: String) -> Result<String, String> {
         run_db(move |reg| Ok(serde_json::to_string(&repo::testing::list_data_files(reg.get_or_open(&db_path)?)?)?))
@@ -628,6 +652,15 @@ mod tests {
         assert_eq!(newest.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["r3", "r2"]);
         assert_eq!(repo::testing::prune_run_reports(&conn, 1).unwrap(), 2);
         assert!(repo::testing::get_run_report(&conn, "r1").unwrap().is_none());
+        let schedule = serde_json::json!({ "id": "sch1", "name": "Nightly", "enabled": true, "nextRunAt": 99 });
+        repo::testing::upsert_schedule(&conn, &schedule, 0).unwrap();
+        repo::testing::upsert_schedule(&conn, &serde_json::json!({ "id": "sch1", "name": "Nightly", "enabled": false, "nextRunAt": null }), 0).unwrap();
+        let schedules = repo::testing::list_schedules(&conn).unwrap();
+        assert_eq!(schedules.len(), 1);
+        assert_eq!(schedules[0]["enabled"], false);
+        repo::testing::delete_schedule(&conn, "sch1").unwrap();
+        assert!(repo::testing::list_schedules(&conn).unwrap().is_empty());
+
         let tmp_dir = std::env::temp_dir().join(format!("rustman-report-export-{}", std::process::id()));
         let target = tmp_dir.join("exports/r3.xml");
         let exported = repo::testing::export_run_report(
@@ -674,7 +707,7 @@ mod tests {
         let backups: Vec<_> = std::fs::read_dir(dir.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let name = backups[0].as_ref().unwrap().file_name().into_string().unwrap();
-        assert!(name.starts_with("rustman-v1-before-v3-"), "{name}");
+        assert!(name.starts_with("rustman-v1-before-v4-"), "{name}");
         drop(conn);
         // Opening a current database makes no further backup.
         db::open_connection(path.to_str().unwrap()).unwrap();

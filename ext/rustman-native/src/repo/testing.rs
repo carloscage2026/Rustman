@@ -64,6 +64,45 @@ pub fn delete_scenario(conn: &Connection, id: &str) -> DbResult<()> {
     Ok(())
 }
 
+// --- Schedules ------------------------------------------------------------------
+
+pub fn list_schedules(conn: &Connection) -> DbResult<Vec<Value>> {
+    let mut stmt = conn.prepare("SELECT data_json FROM schedules ORDER BY sort_order ASC, rowid ASC")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Ok(value) = serde_json::from_str(&row?) {
+            out.push(value);
+        }
+    }
+    Ok(out)
+}
+
+pub fn upsert_schedule(conn: &Connection, schedule: &Value, sort_order: i64) -> DbResult<()> {
+    conn.execute(
+        "INSERT INTO schedules (id, name, enabled, next_run_at, data_json, sort_order, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, enabled = excluded.enabled,
+            next_run_at = excluded.next_run_at, data_json = excluded.data_json,
+            sort_order = excluded.sort_order, updated_at = excluded.updated_at",
+        params![
+            string_field(schedule, "id")?,
+            string_field(schedule, "name").unwrap_or_default(),
+            schedule.get("enabled").and_then(Value::as_bool).unwrap_or(false) as i64,
+            schedule.get("nextRunAt").and_then(Value::as_i64),
+            schedule.to_string(),
+            sort_order,
+            now_millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn delete_schedule(conn: &Connection, id: &str) -> DbResult<()> {
+    conn.execute("DELETE FROM schedules WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 // --- Data files ---------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

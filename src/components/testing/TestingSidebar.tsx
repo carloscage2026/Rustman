@@ -11,24 +11,31 @@ import type { ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { countRequestSteps, passRate, useTesting } from "../../testing";
 import type { DataFileInfo, RunReport, Scenario } from "../../testing";
+import { formatLocalTime, useScheduler } from "../../scheduler";
+import type { Schedule } from "../../scheduler";
 import { useWorkspace } from "../../types/contracts";
 import { formatDateTime, runStatusClasses } from "./ReportView";
 import { pickAndImportDataFile } from "./RunSettingsForm";
 
+type Group = "scenarios" | "schedules" | "data" | "runs";
+
 type Row =
-  | { kind: "header"; key: string; title: string; group: "scenarios" | "data" | "runs"; count: number }
+  | { kind: "header"; key: string; title: string; group: Group; count: number }
   | { kind: "scenario"; key: string; scenario: Scenario; lastStatus: RunReport["status"] | null }
+  | { kind: "schedule"; key: string; schedule: Schedule }
   | { kind: "data"; key: string; file: DataFileInfo }
   | { kind: "run"; key: string; report: RunReport }
   | { kind: "empty"; key: string; text: string };
 
 type MenuTarget =
   | { kind: "scenario"; scenario: Scenario; anchor: ViewRef | null }
+  | { kind: "schedule"; schedule: Schedule; anchor: ViewRef | null }
   | { kind: "data"; file: DataFileInfo; anchor: ViewRef | null };
 
 export function TestingSidebar() {
   const ws = useWorkspace();
   const testing = useTesting();
+  const scheduler = useScheduler();
   const menu = signal<MenuTarget | null>(null);
 
   const query = computed(() => ws.sidebarSearch().trim().toLowerCase());
@@ -53,6 +60,12 @@ export function TestingSidebar() {
     for (const s of scenarios) {
       out.push({ kind: "scenario", key: `s:${s.id}`, scenario: s, lastStatus: lastStatus.get(s.id) ?? null });
     }
+    const schedules = scheduler.schedules().filter((s) => match(s.name));
+    out.push({ kind: "header", key: "h:schedules", title: "Schedules", group: "schedules", count: schedules.length });
+    if (schedules.length === 0) {
+      out.push({ kind: "empty", key: "e:schedules", text: q ? "No matching schedules." : "Run a scenario, collection or folder at set times while Rustman runs." });
+    }
+    for (const sch of schedules) out.push({ kind: "schedule", key: `sch:${sch.id}`, schedule: sch });
     out.push({ kind: "header", key: "h:data", title: "Data Files", group: "data", count: files.length });
     if (files.length === 0) {
       out.push({ kind: "empty", key: "e:data", text: q ? "No matching data files." : "Import a CSV or JSON file to run iterations with its rows." });
@@ -80,8 +93,12 @@ export function TestingSidebar() {
     });
   }
 
-  function headerAction(group: "scenarios" | "data" | "runs"): void {
+  function headerAction(group: Group): void {
     if (group === "scenarios") newScenario();
+    else if (group === "schedules") {
+      const sch = scheduler.createSchedule({ environmentId: ws.activeEnvId() });
+      scheduler.openSchedule(sch.id);
+    }
     else if (group === "data") void pickAndImportDataFile(testing, ws);
     else void testing.clearReports();
   }
@@ -110,6 +127,15 @@ export function TestingSidebar() {
       }
       return;
     }
+    if (target.kind === "schedule") {
+      const sch = target.schedule;
+      if (action === "run") void scheduler.runNow(sch.id);
+      else if (action === "delete") {
+        scheduler.deleteSchedule(sch.id);
+        ws.showToast(`Deleted schedule "${sch.name}"`, "info");
+      }
+      return;
+    }
     if (action === "delete") {
       void testing.deleteDataFile(target.file.id).then(() => ws.showToast(`Deleted "${target.file.name}"`, "info"));
     }
@@ -131,9 +157,11 @@ export function TestingSidebar() {
         {(row, index) => {
           // A recycled cell renders every row kind, so each menu button keeps its own anchor.
           let scenarioMenuRef: ViewRef | null = null;
+          let scheduleMenuRef: ViewRef | null = null;
           let dataMenuRef: ViewRef | null = null;
           const header = () => { const r = row(); return r.kind === "header" ? r : null; };
           const scn = () => { const r = row(); return r.kind === "scenario" ? r : null; };
+          const sch = () => { const r = row(); return r.kind === "schedule" ? r.schedule : null; };
           const file = () => { const r = row(); return r.kind === "data" ? r.file : null; };
           const run = () => { const r = row(); return r.kind === "run" ? r.report : null; };
           const empty = () => { const r = row(); return r.kind === "empty" ? r.text : null; };
@@ -142,6 +170,7 @@ export function TestingSidebar() {
             const r = row();
             return (
               (r.kind === "scenario" && v.kind === "scenario" && v.scenarioId === r.scenario.id) ||
+              (r.kind === "schedule" && v.kind === "schedule" && v.scheduleId === r.schedule.id) ||
               (r.kind === "run" && v.kind === "report" && v.runId === r.report.id)
             );
           };
@@ -161,7 +190,11 @@ export function TestingSidebar() {
                   class="rounded px-1.5 py-0.5 hover:bg-accent"
                 >
                   <Text class="text-[10px] font-medium text-primary">
-                    {header()?.group === "scenarios" ? "+ New" : header()?.group === "data" ? "Import" : "Clear"}
+                    {header()?.group === "scenarios" || header()?.group === "schedules"
+                      ? "+ New"
+                      : header()?.group === "data"
+                        ? "Import"
+                        : "Clear"}
                   </Text>
                 </Button>
               </View>
@@ -206,6 +239,65 @@ export function TestingSidebar() {
                     onPress={() => {
                       const s = scn();
                       if (s) menu.set({ kind: "scenario", scenario: s.scenario, anchor: scenarioMenuRef });
+                    }}
+                    class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
+                  >
+                    <Text class="text-xs text-muted-foreground">⋯</Text>
+                  </Button>
+                </View>
+              </View>
+
+              {/* Schedule */}
+              <View class={sch() ? (isActive() ? "flex-row items-center gap-1 rounded bg-accent px-1" : "flex-row items-center gap-1 rounded px-1 hover:bg-accent/50") : "hidden"}>
+                <Button
+                  testID={sch() ? `testing-schedule-${index()}` : undefined}
+                  onPress={() => {
+                    const s = sch();
+                    if (s) scheduler.openSchedule(s.id);
+                  }}
+                  class="flex-row flex-1 items-center gap-1.5 py-1"
+                >
+                  <View class={`w-2 h-2 rounded-full ${sch()?.lastStatus ? runStatusClasses(sch()!.lastStatus! as RunReport["status"]).box : "bg-muted"}`} />
+                  <View class="flex-col flex-1">
+                    <Text class="text-xs text-sidebar-foreground" style={{ numberOfLines: 1 }}>{sch()?.name ?? ""}</Text>
+                    <Text class="text-[10px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {sch()
+                        ? !sch()!.enabled
+                          ? "Off"
+                          : scheduler.prefs().paused
+                            ? "Paused"
+                            : sch()!.nextRunAt
+                              ? `Next ${formatLocalTime(sch()!.nextRunAt!)}`
+                              : "On"
+                        : ""}
+                    </Text>
+                  </View>
+                </Button>
+                <Button
+                  testID={sch() ? `testing-schedule-toggle-${index()}` : undefined}
+                  accessibilityLabel="Turn the schedule on or off"
+                  onPress={() => {
+                    const s = sch();
+                    if (!s) return;
+                    const problem = scheduler.setEnabled(s.id, !s.enabled);
+                    if (problem) {
+                      ws.showToast(problem, "error");
+                      scheduler.openSchedule(s.id);
+                    }
+                  }}
+                  class={sch()?.enabled ? "rounded bg-emerald-500/20 px-1.5 py-0.5" : "rounded bg-muted px-1.5 py-0.5"}
+                >
+                  <Text class={sch()?.enabled ? "text-[9px] font-bold text-emerald-400" : "text-[9px] font-bold text-muted-foreground"}>
+                    {sch()?.enabled ? "ON" : "OFF"}
+                  </Text>
+                </Button>
+                <View ref={(node) => { scheduleMenuRef = node; }}>
+                  <Button
+                    testID={sch() ? `testing-schedule-menu-${index()}` : undefined}
+                    accessibilityLabel="Schedule actions"
+                    onPress={() => {
+                      const s = sch();
+                      if (s) menu.set({ kind: "schedule", schedule: s, anchor: scheduleMenuRef });
                     }}
                     class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
                   >
@@ -287,6 +379,11 @@ export function TestingSidebar() {
         class={menu() ? "min-w-[160px] rounded-(--radius) border border-border bg-popover p-1" : "hidden"}
       >
         <View testID="testing-action-menu" class="flex-col">
+          <View class={menu()?.kind === "schedule" ? "flex-col" : "hidden"}>
+            <Button testID="testing-action-run-schedule" onPress={() => menuAction("run")} class="rounded px-2.5 py-1.5 hover:bg-accent">
+              <Text class="text-xs text-popover-foreground">Run Now</Text>
+            </Button>
+          </View>
           <View class={menu()?.kind === "scenario" ? "flex-col" : "hidden"}>
             <Button testID="testing-action-run" onPress={() => menuAction("run")} class="rounded px-2.5 py-1.5 hover:bg-accent">
               <Text class="text-xs text-popover-foreground">Run</Text>

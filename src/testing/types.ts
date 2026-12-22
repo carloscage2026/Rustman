@@ -243,7 +243,8 @@ export interface DataFile extends DataFileInfo {
 
 export type RunSourceKind = "collection" | "folder" | "scenario";
 export type RunTrigger = "manual" | "schedule";
-export type RunStatus = "running" | "passed" | "failed" | "error" | "cancelled";
+/** `missed` and `skipped`: scheduled runs that did not run (the app was away; the last run was still going). */
+export type RunStatus = "running" | "passed" | "failed" | "error" | "cancelled" | "missed" | "skipped";
 export type StepOutcome = "passed" | "failed" | "error" | "skipped";
 
 export interface RunSource {

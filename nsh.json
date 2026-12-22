@@ -1,8 +1,8 @@
 {
   "name": "Rustman",
   "id": "com.rustman.app",
-  "version": "1.10.0",
-  "build": 11,
+  "version": "1.11.0",
+  "build": 12,
   "singleInstance": true,
   "rust": "ext/rustman-native",
   "icon": "assets/icon.png",
@@ -103,6 +103,7 @@
       "write": ["${dataDir}"]
     },
     "clipboard": true,
+    "notifications": true,
     "picker": true,
     "homeDir": true,
     "application": true,

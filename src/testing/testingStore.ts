@@ -38,6 +38,7 @@ import type {
   RunReport,
   RunSource,
   RunTotals,
+  RunTrigger,
   Scenario,
   ScenarioSettings,
   ScenarioStep,
@@ -53,6 +54,7 @@ import {
   MAX_RUN_CONSOLE_ENTRIES,
   REPORT_LIMIT_OPTIONS,
   createDefaultScenarioSettings,
+  createEmptyTotals,
 } from "./types";
 
 export const TESTING_PREFS_KEY = "testing-prefs";
@@ -78,6 +80,14 @@ export interface LiveRun {
 export interface StartedRun {
   runId: string;
   done: Promise<RunReport>;
+}
+
+/** What a schedule runs (the scheduler's view of a schedule). */
+export interface ScheduledRunRequest {
+  scheduleId: string;
+  scheduleName: string;
+  target: { kind: "scenario" | "collection" | "folder"; id: string; collectionId?: string };
+  environmentId: string | null;
 }
 
 export interface TestingStoreOptions {
@@ -126,6 +136,19 @@ export interface TestingStore {
 
   runCollection(target: CollectionRunTarget): StartedRun | null;
   runScenario(scenarioId: string): StartedRun | null;
+  /**
+   * Starts a schedule's run without opening its report: the schedule's
+   * environment, no variable writes back, an empty cookie jar, details of
+   * failed steps only. `null` with why when it cannot start.
+   */
+  runForSchedule(request: ScheduledRunRequest): StartedRun | { error: string; status: "skipped" | "error" };
+  /** Saves a report for a scheduled run that did not happen (missed, skipped). */
+  recordScheduleEvent(
+    request: ScheduledRunRequest,
+    status: "missed" | "skipped" | "error",
+    reason: string,
+    at?: number,
+  ): Promise<RunReport>;
   cancelRun(runId: string): void;
   /** The live run of a collection (`collection:<id>`), folder or scenario (`scenario:<id>`). */
   activeRunFor(sourceKey: string): string | null;
@@ -327,12 +350,17 @@ export function createTestingStore(options: TestingStoreOptions): TestingStore {
     steps: ScenarioStep[];
     folderPaths?: string[][];
     settings: ScenarioSettings;
+    trigger?: RunTrigger;
+    scheduleId?: string;
   }): StartedRun | null {
+    const trigger = args.trigger ?? "manual";
     const key = sourceKeyOf(args.source);
     const existing = runBySource.get(key);
     if (existing) {
-      ws.showToast(`"${args.source.name}" is already running.`, "info");
-      openReport(existing);
+      if (trigger === "manual") {
+        ws.showToast(`"${args.source.name}" is already running.`, "info");
+        openReport(existing);
+      }
       return null;
     }
     const runId = createId("run");
@@ -346,7 +374,8 @@ export function createTestingStore(options: TestingStoreOptions): TestingStore {
         sourceKind: args.source.kind,
         sourceId: args.source.id,
         sourceName: args.source.name,
-        trigger: "manual",
+        trigger,
+        scheduleId: args.scheduleId ?? null,
         environmentName: null,
         dataFileName: null,
         status: "running",
@@ -379,7 +408,7 @@ export function createTestingStore(options: TestingStoreOptions): TestingStore {
     live.set(runId, state);
     runBySource.set(key, runId);
     publishLive();
-    openReport(runId);
+    if (trigger === "manual") openReport(runId);
 
     const done = (async (): Promise<RunReport> => {
       let report: RunReport;
@@ -392,7 +421,8 @@ export function createTestingStore(options: TestingStoreOptions): TestingStore {
             steps: args.steps,
             folderPaths: args.folderPaths,
             settings: args.settings,
-            trigger: "manual",
+            trigger,
+            ...(args.scheduleId ? { scheduleId: args.scheduleId } : {}),
             signal: controller.signal,
             onEvent: (event) => handleEvent(state, event),
             onConsoleEntry: (entry) => {
@@ -448,13 +478,15 @@ export function createTestingStore(options: TestingStoreOptions): TestingStore {
         }
         publishLive();
       });
-      const summary =
-        report.status === "passed"
-          ? `"${report.sourceName}" passed (${report.totals.passed} steps)`
-          : report.status === "cancelled"
-            ? `"${report.sourceName}" was cancelled`
-            : `"${report.sourceName}" ${report.status}: ${report.totals.failed} failed, ${report.totals.errors} errors`;
-      ws.showToast(summary, report.status === "passed" ? "success" : report.status === "cancelled" ? "info" : "error");
+      if (trigger === "manual") {
+        const summary =
+          report.status === "passed"
+            ? `"${report.sourceName}" passed (${report.totals.passed} steps)`
+            : report.status === "cancelled"
+              ? `"${report.sourceName}" was cancelled`
+              : `"${report.sourceName}" ${report.status}: ${report.totals.failed} failed, ${report.totals.errors} errors`;
+        ws.showToast(summary, report.status === "passed" ? "success" : report.status === "cancelled" ? "info" : "error");
+      }
       try {
         const pruned = await repo.pruneRunReports(reportLimit());
         if (pruned > 0) await refreshRecent();
@@ -648,6 +680,85 @@ export function createTestingStore(options: TestingStoreOptions): TestingStore {
         steps: scenario.steps,
         settings: { ...scenario.settings },
       });
+    },
+
+    runForSchedule(request) {
+      const scheduled = {
+        environmentId: request.environmentId,
+        persistVariables: false,
+        saveDetails: "failed" as const,
+        cookieMode: "isolated" as const,
+      };
+      if (request.target.kind === "scenario") {
+        const scenario = scenarioById().get(request.target.id);
+        if (!scenario) return { error: "The scheduled scenario was deleted.", status: "error" };
+        const started = startRun({
+          source: { kind: "scenario", id: scenario.id, name: scenario.name },
+          mode: "scenario",
+          steps: scenario.steps,
+          settings: { ...scenario.settings, ...scheduled },
+          trigger: "schedule",
+          scheduleId: request.scheduleId,
+        });
+        return started ?? { error: "The previous run of it was still going.", status: "skipped" };
+      }
+      const target: CollectionRunTarget = {
+        collectionId: request.target.kind === "collection" ? request.target.id : (request.target.collectionId ?? ""),
+        folderId: request.target.kind === "folder" ? request.target.id : null,
+      };
+      const collections = ws.collections();
+      const source = runSourceForTarget(collections, target);
+      const collection = collections.find((c) => c.id === target.collectionId);
+      if (!source || !collection) return { error: "The scheduled collection or folder was deleted.", status: "error" };
+      const config = store.runnerConfig(target);
+      const plan = buildCollectionRunPlan(collection, config);
+      if (plan.steps.length === 0) return { error: "The scheduled collection has no HTTP requests.", status: "error" };
+      const started = startRun({
+        source,
+        mode: "collection",
+        steps: plan.steps,
+        folderPaths: plan.folderPaths,
+        settings: { ...config.settings, ...scheduled },
+        trigger: "schedule",
+        scheduleId: request.scheduleId,
+      });
+      return started ?? { error: "The previous run of it was still going.", status: "skipped" };
+    },
+
+    async recordScheduleEvent(request, status, reason, at) {
+      const now = at ?? Date.now();
+      const sourceName =
+        request.target.kind === "scenario"
+          ? (scenarioById().get(request.target.id)?.name ?? request.scheduleName)
+          : (runSourceForTarget(ws.collections(), {
+              collectionId: request.target.kind === "collection" ? request.target.id : (request.target.collectionId ?? ""),
+              folderId: request.target.kind === "folder" ? request.target.id : null,
+            })?.name ?? request.scheduleName);
+      const report: RunReport = {
+        id: createId("run"),
+        sourceKind: request.target.kind,
+        sourceId: request.target.id,
+        sourceName,
+        ...(request.target.collectionId ? { collectionId: request.target.collectionId } : {}),
+        trigger: "schedule",
+        scheduleId: request.scheduleId,
+        environmentName: null,
+        dataFileName: null,
+        status,
+        startedAt: now,
+        finishedAt: now,
+        iterationCount: 0,
+        totals: createEmptyTotals(),
+        stopReason: reason,
+        settings: createDefaultScenarioSettings(),
+      };
+      try {
+        await repo.saveRunReport(report);
+      } catch {
+        // The schedule keeps its last status even when the report is not saved.
+      }
+      upsertRecent(report);
+      return report;
     },
 
     cancelRun(runId) {

@@ -6,7 +6,8 @@
  * - Do NOT wrap in `<Window>` from `nsh/desktop`.
  */
 
-import { ErrorBoundary, keymap, mount, openUrl, Text, View } from "nsh";
+import { effect, ErrorBoundary, keymap, mount, Notifications, openUrl, Text, View, wakeCount } from "nsh";
+import { Application, isAvailable as isDesktopAvailable } from "nsh/desktop";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { ConsoleDrawer, StatusBar } from "./src/components/ConsoleDrawer";
 import { CookieManager } from "./src/components/CookieManager";
@@ -33,6 +34,13 @@ import { createTestingRepositoryFor, createTestingStore, TestingContext } from "
 import { ReportView } from "./src/components/testing/ReportView";
 import { RunnerView } from "./src/components/testing/RunnerView";
 import { ScenarioEditor } from "./src/components/testing/ScenarioEditor";
+import { ScheduleEditor } from "./src/components/scheduler/ScheduleEditor";
+import {
+  createScheduleRepositoryFor,
+  createSchedulerStore,
+  formatLocalTime,
+  SchedulerContext,
+} from "./src/scheduler";
 import { WorkspaceContext } from "./src/types/contracts";
 import { isWebSocketDraft } from "./src/types/models";
 import { createUpdaterStore, UpdaterContext } from "./src/updater";
@@ -67,6 +75,60 @@ function WorkspaceShell() {
     }),
   });
 
+  const scheduler = createSchedulerStore({
+    repository: createScheduleRepositoryFor(repository, createStoreAdapter()),
+    testing,
+    workspace: ws,
+    fetchImpl: () => network.fetchImpl(),
+    notifications: {
+      show: (o) => Notifications.show(o).catch(() => false),
+    },
+    prefsAdapter: createStoreAdapter(),
+    wakeCount,
+  });
+
+  // A notification of a scheduled run opens its report.
+  try {
+    Notifications.on("press", (press) => {
+      if (press.id.startsWith("run:")) testing.openReport(press.id.slice(4));
+      else if (press.id.startsWith("schedule:")) scheduler.openSchedule(press.id.slice(9));
+    });
+  } catch {
+    // Notifications are not available in this build.
+  }
+
+  if (isDesktopAvailable) {
+    // Schedules keep the app running (in the menu bar) after its window closes.
+    effect(() => {
+      const keep = scheduler.prefs().keepRunningInTray && scheduler.schedules().some((s) => s.enabled);
+      try {
+        Application.setQuitMode(keep ? "explicit" : "platform");
+      } catch {
+        // Not a standalone app.
+      }
+    });
+    // Quitting stops running tests first and saves what is pending.
+    try {
+      Application.on("quitRequest", async () => {
+        try {
+          for (const run of testing.liveRuns()) {
+            if (run.report.status === "running") testing.cancelRun(run.runId);
+          }
+          const deadline = Date.now() + 3000;
+          while (Date.now() < deadline && testing.liveRuns().some((r) => r.report.status === "running")) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          scheduler.stop();
+          await Promise.all([ws.flushPersistence(), testing.flush(), network.flush()]);
+        } finally {
+          Application.quit();
+        }
+      });
+    } catch {
+      // Not a standalone app.
+    }
+  }
+
   // Trigger non-blocking quiet update check on startup (packaged builds only)
   void updater.runStartupCheck();
 
@@ -76,6 +138,16 @@ function WorkspaceShell() {
   // Register system tray icon (shares assets/icon.png with app icon & TopBar)
   setupSystemTray({
     onNewTab: () => ws.newTab(),
+    scheduleSummary: () => {
+      const on = scheduler.schedules().filter((s) => s.enabled).length;
+      if (on === 0) return { label: null, paused: scheduler.prefs().paused };
+      const next = scheduler.nextUp();
+      const label = scheduler.prefs().paused
+        ? `${on} schedule${on === 1 ? "" : "s"} · paused`
+        : `${on} schedule${on === 1 ? "" : "s"}${next ? ` · next ${formatLocalTime(next.at).slice(11)}` : ""}`;
+      return { label, paused: scheduler.prefs().paused };
+    },
+    onTogglePauseSchedules: () => scheduler.setPaused(!scheduler.prefs().paused),
     onCheckForUpdates: () => {
       updater.openModal();
       void updater.checkForUpdates({ quiet: false });
@@ -125,6 +197,7 @@ function WorkspaceShell() {
       <OAuthContext.Provider value={oauth}>
       <WorkspaceContext.Provider value={ws}>
       <TestingContext.Provider value={testing}>
+      <SchedulerContext.Provider value={scheduler}>
       <View
         testID="rustman-root"
         class="flex-col flex-1 bg-background text-foreground"
@@ -224,6 +297,13 @@ function WorkspaceShell() {
                     <ScenarioEditor />
                   </Visible>
                   <Visible
+                    when={ws.mainView().kind === "schedule"}
+                    testID="workspace-schedule-pane"
+                    class="absolute inset-0 flex-col bg-background"
+                  >
+                    <ScheduleEditor />
+                  </Visible>
+                  <Visible
                     when={ws.mainView().kind === "report"}
                     testID="workspace-report-pane"
                     class="absolute inset-0 flex-col bg-background"
@@ -252,6 +332,7 @@ function WorkspaceShell() {
         <Modals />
         <ToastBanner />
       </View>
+      </SchedulerContext.Provider>
       </TestingContext.Provider>
       </WorkspaceContext.Provider>
       </OAuthContext.Provider>

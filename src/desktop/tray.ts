@@ -25,6 +25,9 @@ import {
 export interface SystemTrayOptions {
   onNewTab: () => void;
   onCheckForUpdates?: () => void;
+  /** "2 schedules · next 09:00", or `null` without schedules; read reactively. */
+  scheduleSummary?: () => { label: string | null; paused: boolean };
+  onTogglePauseSchedules?: () => void;
 }
 
 export function setupSystemTray(options: SystemTrayOptions): void {
@@ -39,6 +42,7 @@ export function setupSystemTray(options: SystemTrayOptions): void {
   };
 
   effect(() => {
+    const schedules = options.scheduleSummary?.() ?? { label: null, paused: false };
     try {
       Tray.set({
         icon: appIcon,
@@ -60,6 +64,14 @@ export function setupSystemTray(options: SystemTrayOptions): void {
               options.onNewTab();
             },
           },
+          schedules.label ? { type: "separator" } : null,
+          schedules.label ? { label: schedules.label, disabled: true } : null,
+          schedules.label && options.onTogglePauseSchedules
+            ? {
+                label: schedules.paused ? "Resume Schedules" : "Pause Schedules",
+                onSelect: () => options.onTogglePauseSchedules?.(),
+              }
+            : null,
           options.onCheckForUpdates
             ? {
                 label: "Check for Updates…",
