@@ -10,6 +10,8 @@ import { Checkbox } from "nsh/base";
 import { Application, isAvailable as isDesktopAvailable } from "nsh/desktop";
 import { useNetwork } from "../net";
 import { useScheduler } from "../scheduler";
+import { useLoadTests } from "../loadtest";
+import { Input } from "nsh/base";
 import type { HttpEnginePreference } from "../net";
 import { useWorkspace } from "../types/contracts";
 import { AppButton } from "./ui";
@@ -53,6 +55,7 @@ export function SettingsPanel() {
   const ws = useWorkspace();
   const net = useNetwork();
   const scheduler = useScheduler();
+  const loads = useLoadTests();
   const launchAtLogin = signal<boolean | null>(null);
   if (isDesktopAvailable) {
     void Application.launchAtLogin()
@@ -114,6 +117,39 @@ export function SettingsPanel() {
             : net.nativeAvailable()
               ? "Requests now use the system network stack."
               : "Requests use the system network stack (Rustman's engine is not available in this build)."}
+        </Text>
+      </View>
+
+      <View testID="settings-load-limits" class="flex-col gap-2 rounded-(--radius) border border-border bg-card p-3">
+        <Text class="text-xs font-semibold text-foreground">Load tests</Text>
+        <View class="flex-row items-center gap-2">
+          <Text class="w-[200px] text-[11px] text-muted-foreground">Most virtual users (up to 10,000)</Text>
+          <Input
+            testID="settings-load-max-vus"
+            value={String(loads.prefs().maxVus)}
+            keyboardType="number-pad"
+            onChange={({ value }) => {
+              const n = Number.parseInt(value, 10);
+              if (Number.isFinite(n)) loads.setPrefs({ maxVus: n });
+            }}
+            class="w-[100px] rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
+          />
+        </View>
+        <View class="flex-row items-center gap-2">
+          <Text class="w-[200px] text-[11px] text-muted-foreground">Most iterations per second</Text>
+          <Input
+            testID="settings-load-max-rps"
+            value={String(loads.prefs().maxRps)}
+            keyboardType="number-pad"
+            onChange={({ value }) => {
+              const n = Number.parseInt(value, 10);
+              if (Number.isFinite(n)) loads.setPrefs({ maxRps: n });
+            }}
+            class="w-[100px] rounded border border-input bg-card px-2 py-1 text-xs font-mono text-foreground"
+          />
+        </View>
+        <Text class="text-[10px] text-muted-foreground">
+          Load tests run at most 2 hours. Hosts outside this Mac and private networks need your confirmation that you may test them.
         </Text>
       </View>
 

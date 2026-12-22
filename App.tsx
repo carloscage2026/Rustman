@@ -35,6 +35,9 @@ import { ReportView } from "./src/components/testing/ReportView";
 import { RunnerView } from "./src/components/testing/RunnerView";
 import { ScenarioEditor } from "./src/components/testing/ScenarioEditor";
 import { ScheduleEditor } from "./src/components/scheduler/ScheduleEditor";
+import { LoadRunView } from "./src/components/loadtest/LoadRunView";
+import { LoadTestEditor } from "./src/components/loadtest/LoadTestEditor";
+import { createLoadTestRepositoryFor, createLoadTestStore, LoadTestContext } from "./src/loadtest";
 import {
   createScheduleRepositoryFor,
   createSchedulerStore,
@@ -87,6 +90,18 @@ function WorkspaceShell() {
     wakeCount,
   });
 
+  const loads = createLoadTestStore({
+    repository: createLoadTestRepositoryFor(repository, createStoreAdapter()),
+    workspace: ws,
+    scenario: (id) => testing.scenario(id),
+    dataFile: (id) => createTestingRepositoryFor(repository, createStoreAdapter()).getDataFile(id),
+    authRuntime: () => ({
+      oauth2Token: (config, ctx) => oauth.getToken(config, ctx),
+      interactive: true,
+    }),
+    prefsAdapter: createStoreAdapter(),
+  });
+
   // A notification of a scheduled run opens its report.
   try {
     Notifications.on("press", (press) => {
@@ -114,9 +129,17 @@ function WorkspaceShell() {
           for (const run of testing.liveRuns()) {
             if (run.report.status === "running") testing.cancelRun(run.runId);
           }
+          // A load test stops gracefully for up to 3 s, then at once; its result is saved.
+          if (loads.running()) loads.stop(true);
+          const busy = () => loads.running() || testing.liveRuns().some((r) => r.report.status === "running");
           const deadline = Date.now() + 3000;
-          while (Date.now() < deadline && testing.liveRuns().some((r) => r.report.status === "running")) {
+          while (Date.now() < deadline && busy()) {
             await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          if (loads.running()) {
+            loads.stop(false);
+            const hard = Date.now() + 2000;
+            while (Date.now() < hard && loads.running()) await new Promise((resolve) => setTimeout(resolve, 100));
           }
           scheduler.stop();
           await Promise.all([ws.flushPersistence(), testing.flush(), network.flush()]);
@@ -198,6 +221,7 @@ function WorkspaceShell() {
       <WorkspaceContext.Provider value={ws}>
       <TestingContext.Provider value={testing}>
       <SchedulerContext.Provider value={scheduler}>
+      <LoadTestContext.Provider value={loads}>
       <View
         testID="rustman-root"
         class="flex-col flex-1 bg-background text-foreground"
@@ -304,6 +328,20 @@ function WorkspaceShell() {
                     <ScheduleEditor />
                   </Visible>
                   <Visible
+                    when={ws.mainView().kind === "loadtest"}
+                    testID="workspace-loadtest-pane"
+                    class="absolute inset-0 flex-col bg-background"
+                  >
+                    <LoadTestEditor />
+                  </Visible>
+                  <Visible
+                    when={ws.mainView().kind === "loadrun"}
+                    testID="workspace-loadrun-pane"
+                    class="absolute inset-0 flex-col bg-background"
+                  >
+                    <LoadRunView />
+                  </Visible>
+                  <Visible
                     when={ws.mainView().kind === "report"}
                     testID="workspace-report-pane"
                     class="absolute inset-0 flex-col bg-background"
@@ -332,6 +370,7 @@ function WorkspaceShell() {
         <Modals />
         <ToastBanner />
       </View>
+      </LoadTestContext.Provider>
       </SchedulerContext.Provider>
       </TestingContext.Provider>
       </WorkspaceContext.Provider>

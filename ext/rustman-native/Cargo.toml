@@ -42,6 +42,10 @@ rsa = "=0.10.0-rc.19"
 sha1 = "0.11"
 sha2 = "0.11"
 
+# Load tests: latency histograms; the open-files limit (RLIMIT_NOFILE).
+hdrhistogram = { version = "7", default-features = false }
+libc = "0.2"
+
 # Declarative assertions and extractors.
 jsonschema = { version = "0.67", default-features = false }
 regex = "1"

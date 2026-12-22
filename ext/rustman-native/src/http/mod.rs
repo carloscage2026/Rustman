@@ -3,12 +3,12 @@
 //! hop, bodies decoded with their headers kept as sent, and DNS / connect /
 //! first-byte / download timings.
 
-mod cookies;
+pub(crate) mod cookies;
 mod decode;
 pub mod js;
 pub(crate) mod runtime;
 mod timing;
-mod transport;
+pub(crate) mod transport;
 
 #[cfg(test)]
 mod tests;

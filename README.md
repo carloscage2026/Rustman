@@ -36,6 +36,7 @@ Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS eng
 - **Workflow Canvas:** Scenarios open on a structured canvas: the flow laid out top-down (if/else and parallel blocks as columns between fork and join bars, loops and groups as frames, collapsible), with **+** points to insert requests or blocks, drag a card to move it, right-click for enable/disable, duplicate, wrap and delete, pan by dragging the background or scrolling, zoom with the buttons, Command + scroll or a pinch. A list view edits the same tree. Both share one undo history (⌘Z / ⇧⌘Z) and keyboard shortcuts (Delete, ⌘D, ⌘C / ⌘V, arrows). The canvas shows the latest run's results on each step, and a scenario run's report can switch to it.
 - **Scheduled Tests:** The Tests section's **Schedules** run a scenario, collection or folder every N minutes, every hour, every day (or some weekdays) at a time, or on a five-field cron expression (lists, ranges, steps, names), in local time with daylight saving handled; the editor previews the next five times. Each schedule has its own environment, a policy for times missed while the app was not running or the Mac slept (skip, or run once when back; a miss is recorded), retries before a run counts as failed, and notifications (system notifications, or an in-app notice in unsigned builds; Feishu, DingTalk, WeCom, Slack or JSON webhooks, Feishu and DingTalk signed, on failure, recovery or every run). A schedule whose previous run is still going skips its turn; at most two scheduled runs go at once. Scheduled runs keep variables to themselves and start with an empty cookie jar. While schedules are on, closing the window leaves Rustman in the menu bar (Settings → Scheduled tests), whose menu shows the next run and pauses or resumes them; Settings can also open Rustman at login.
 - **Reports:** Runs show live progress and keep a report: totals, pass rate, per-step status, timings, tests, script errors and (for failed steps by default) the request and response with `Authorization`, cookies, tokens and signatures masked. Filter by failed steps or iteration, and export a self-contained **HTML** page, **JUnit XML** (one test suite per iteration) or **JSON**, written by the Rust extension straight from the database to `~/.rustman/exports/`. The newest 500 reports are kept (adjustable in the Storage dialog).
+- **Load Tests:** **Load Test…** in a collection's or folder's ⋯ menu, or **Load Tests → + New** in the Tests section, sends a scenario's or a collection's / folder's HTTP requests with many virtual users at once on a native Rust engine. Two models: **virtual users** (each loops the requests; stages ramp the count linearly) or an **arrival rate** (iterations start at the stages' rate whatever the server's speed, with VUs ready and at most; latency counts from when each was due, and iterations no VU could take are counted as dropped). Requests keep their auth (Bearer, Basic and API keys as headers; OAuth 2.0 and JWT values refreshed every minute; Digest, SigV4, Hawk and OAuth 1.0a signed per request), assertions and extractors (values stay with each VU); `{{$vu}}`, `{{$iteration}}`, `{{$timestamp}}`, `{{$randomInt}}`, `{{$guid}}` and data-file columns (rows in order, at random or each once) are filled per request. Scripts, conditions, parallel blocks and forEach/while loops are left out, and **Check** lists everything left out or without a value. Options: think time, an iteration limit, graceful stop, timeout, keep-alive, redirects, a cookie jar per VU, and thresholds (p50–p99, average, max, failed %, checks passed %, requests per second; for all requests or one step) that can stop the test when they fail. Before it starts, Rustman names the hosts and the peak load; hosts outside this Mac and private networks need your confirmation that you are authorized to test them. The dashboard shows requests per second (failed in red), p95 latency and active VUs per second, totals, per-step statistics, status codes, error kinds with hints, and thresholds; **Stop** lets running iterations finish, **Stop Now** cancels them. Results are kept: compare two runs of a test (overlaid markers and a difference table) and export **HTML**, **JSON** or **CSV**. Limits: 2,000 VUs by default (up to 10,000 in Settings → Load tests), an iterations-per-second cap, 2 hours; the engine raises the open-files limit and rejects a test the system cannot hold. On this Mac the engine reached about 70,000 requests per second against a local server (200 VUs, release build); a test whose requests cannot be sent at all (an invalid URL, a network rule) stops itself.
 
 ### Local Persistence & Organization
 - **SQLite Persistent Storage (WAL):** Stores workspace data incrementally in normalized relational tables (`collections`, `folders`, `requests`, `environments`, `variables`, `history_entries`, `session_tabs`, `app_settings`, and `scenarios`, `data_files`, `run_reports`, `run_step_results`, `schedules` for tests) inside `~/.rustman/rustman.db` via the embedded `ext/rustman-native` Rust extension (`rusqlite` bundled), with seamless `Storage` fallback in headless environments.
@@ -75,7 +76,8 @@ Rustman/
 ├── ext/rustman-native/src/auth/           # Digest, SigV4, Hawk, OAuth 1.0a, JWT signing & OAuth loopback listener
 ├── ext/rustman-native/src/report/         # HTML / JUnit XML / JSON run report rendering
 ├── src/components/workflow/               # Workflow canvas (layout, slot-pooled views) & block settings
-├── ext/rustman-native/src/repo/testing.rs # Scenarios, data files & paged run reports (schema v3)
+├── ext/rustman-native/src/repo/testing.rs # Scenarios, data files, paged run reports, schedules & load tests (schema v5)
+├── ext/rustman-native/src/load/           # Load test engine: plans, VU / arrival-rate executor, HDR metrics, thresholds
 ├── tsconfig.json                          # Extends generated .nsh/tsconfig.json
 └── src/
     ├── desktop/
@@ -88,6 +90,9 @@ Rustman/
     ├── auth/
     │   ├── oauth2.ts                      # OAuth 2.0 flows, PKCE & token requests
     │   └── oauthStore.ts                  # Token store: refresh, single-flight, browser authorization
+    ├── loadtest/
+    │   ├── compile.ts                     # Scenario / collection → engine plan (auth, variables, left-out blocks)
+    │   └── loadTestStore.ts               # Configurations, the running test's snapshots, results & exports
     ├── scheduler/
     │   ├── cron.ts                        # Cron and simple triggers in wall-clock time (DST-aware)
     │   ├── notify.ts                      # Run summaries, notification rules, webhook presets & signing
@@ -135,6 +140,7 @@ Rustman/
         ├── CookieManager.tsx              # Workspace cookie jar viewer & editor
         ├── SettingsPanel.tsx              # App-wide settings (HTTP engine)
         ├── testing/                       # Tests sidebar, collection runner, scenario editor & report view
+        ├── loadtest/                      # Load test editor and live dashboard / result view
         ├── RequestResponse.test.tsx       # 6 Request/Response UI integration tests
         └── SidebarModals.test.tsx         # 5 TopBar/Sidebar/Modals UI integration tests
 ```
@@ -207,5 +213,6 @@ Run the **Release** workflow manually from the GitHub Actions tab and choose:
 ## Platform Notes
 
 - Upgrading to schema v2 (collection and folder auth) first copies the database to `~/.rustman/backups/rustman-v1-before-v2-<time>.db`.
+- On macOS 13, NSH 0.8.1 aborts when a view needs display frames (it calls a macOS 14 API). Wheel or trackpad scrolling in a pane whose content overflows (for example the request Auth tab with OAuth 2.0 fields in a short window) is one such case, so the load test editor and dashboard use tabs instead of scrolling.
 - Persisted workspace data and exported files are stored in `~/.rustman` (`dataDir: "${homeDir}/.rustman"` in `nsh.json`).
 - All UI components are engineered to run cleanly on both macOS 14+ and macOS 13.7.x Ventura (`nsh 0.8.1`'s `nsh-macos-host`) by avoiding display-link animations, `NSView` teardown on interactive toggles, and rubber-band scroll bounce (`bounces={false}`).

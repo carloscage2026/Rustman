@@ -52,7 +52,7 @@ test("Run checked requests of a collection from its menu and read the report", a
   // The run is listed in the Tests section.
   await app.press("id:sidebar-tab-testing");
   expect(app.shows("id:testing-sidebar")).toBe(true);
-  expect(app.shows("id:testing-run-7")).toBe(true);
+  expect(app.shows("id:testing-run-9")).toBe(true);
 });
 
 test("Create a scenario, add a request with a case variable and an assertion, run it", async () => {

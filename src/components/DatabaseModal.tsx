@@ -21,6 +21,7 @@ import type {
 } from "../types/models";
 import { HISTORY_LIMIT_OPTIONS } from "../types/models";
 import { REPORT_LIMIT_OPTIONS, useTesting } from "../testing";
+import { useLoadTests } from "../loadtest";
 import { AppButton, ModalDialog } from "./ui";
 
 function formatClock(ts: number): string {
@@ -34,6 +35,7 @@ function formatClock(ts: number): string {
 export function DatabaseModal() {
   const ws = useWorkspace();
   const testing = useTesting();
+  const loads = useLoadTests();
 
   const status = signal<DatabaseStatus | null>(null);
   const loading = signal(false);
@@ -210,6 +212,7 @@ export function DatabaseModal() {
     { id: "tabs", label: "Tabs", value: () => st()?.counts.sessionTabs ?? ws.tabs().length },
     { id: "scenarios", label: "Scenarios", value: () => st()?.counts.scenarios ?? testing.scenarios().length },
     { id: "runs", label: "Runs", value: () => st()?.counts.runReports ?? testing.recentReports().length },
+    { id: "load-runs", label: "Load Runs", value: () => st()?.counts.loadRuns ?? loads.runs().length },
   ];
   const countCards = countMetrics.map((metric) => (
     <View

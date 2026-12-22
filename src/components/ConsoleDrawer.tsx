@@ -24,6 +24,7 @@ import {
   formatScriptSourceLabel,
 } from "../engine";
 import { useTesting } from "../testing";
+import { useLoadTests } from "../loadtest";
 import { useWorkspace } from "../types/contracts";
 import { useUpdater } from "../updater";
 import type {
@@ -160,6 +161,7 @@ export function StatusBar() {
   const ws = useWorkspace();
   const updater = useUpdater();
   const testing = useTesting();
+  const loads = useLoadTests();
 
   const runningTests = computed(() => testing.liveRuns().filter((r) => r.report.status === "running"));
 
@@ -251,6 +253,23 @@ export function StatusBar() {
       </View>
 
       <View class="flex-row items-center gap-2.5">
+        <Button
+          testID="statusbar-load-btn"
+          accessibilityLabel="Show the running load test"
+          onPress={() => {
+            const l = loads.live();
+            if (l) loads.openRun(l.runId);
+          }}
+          class={loads.running() ? "flex-row items-center gap-1 rounded px-1.5 py-0.5 bg-orange-500/15 hover:bg-orange-500/25" : "hidden"}
+        >
+          <View class="w-1.5 h-1.5 rounded-full bg-orange-400" />
+          <Text testID="statusbar-load-label" class="text-[10px] font-mono text-orange-300">
+            {`Load test · ${loads.live()?.snapshot?.activeVus ?? 0} VUs · ${(() => {
+              const p = loads.live()?.points ?? [];
+              return p.length > 0 ? p[p.length - 1].requests : 0;
+            })()} req/s`}
+          </Text>
+        </Button>
         <Button
           testID="statusbar-runs-btn"
           accessibilityLabel="Show the running test"

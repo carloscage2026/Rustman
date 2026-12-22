@@ -7,6 +7,7 @@ mod checks;
 mod db;
 mod error;
 mod http;
+mod load;
 mod repo;
 mod report;
 mod schema;
@@ -292,6 +293,65 @@ impl SqliteStore {
     /// Deletes a schedule (its reports stay).
     pub async fn delete_schedule(db_path: String, schedule_id: String) -> Result<(), String> {
         run_db(move |reg| repo::testing::delete_schedule(reg.get_or_open(&db_path)?, &schedule_id))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Lists load test configurations as a JSON array.
+    pub async fn list_load_tests(db_path: String) -> Result<String, String> {
+        run_db(move |reg| Ok(serde_json::to_string(&repo::testing::list_load_tests(reg.get_or_open(&db_path)?)?)?))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Inserts or updates a load test configuration.
+    pub async fn upsert_load_test(db_path: String, test_json: String, sort_order: i64) -> Result<(), String> {
+        run_db(move |reg| {
+            let value: serde_json::Value = serde_json::from_str(&test_json)?;
+            repo::testing::upsert_load_test(reg.get_or_open(&db_path)?, &value, sort_order)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Deletes a load test and its runs.
+    pub async fn delete_load_test(db_path: String, test_id: String) -> Result<(), String> {
+        run_db(move |reg| repo::testing::delete_load_test(reg.get_or_open(&db_path)?, &test_id))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Saves a finished load test run (`summaryJson` is listed, `dataJson` is the whole result).
+    pub async fn save_load_test_run(db_path: String, summary_json: String, data_json: String) -> Result<(), String> {
+        run_db(move |reg| {
+            let summary: serde_json::Value = serde_json::from_str(&summary_json)?;
+            let data: serde_json::Value = serde_json::from_str(&data_json)?;
+            repo::testing::save_load_test_run(reg.get_or_open(&db_path)?, &summary, &data)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Run summaries, newest first, of one test (or all) as JSON.
+    pub async fn list_load_test_runs(db_path: String, test_id: Option<String>, limit: i64) -> Result<String, String> {
+        run_db(move |reg| {
+            let rows = repo::testing::list_load_test_runs(reg.get_or_open(&db_path)?, test_id.as_deref(), limit)?;
+            Ok(serde_json::to_string(&rows)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// One run's whole result as JSON, or null.
+    pub async fn get_load_test_run(db_path: String, run_id: String) -> Result<String, String> {
+        run_db(move |reg| Ok(serde_json::to_string(&repo::testing::get_load_test_run(reg.get_or_open(&db_path)?, &run_id)?)?))
+            .await
+            .map_err(map_err)
+    }
+
+    /// Deletes a load test run.
+    pub async fn delete_load_test_run(db_path: String, run_id: String) -> Result<(), String> {
+        run_db(move |reg| repo::testing::delete_load_test_run(reg.get_or_open(&db_path)?, &run_id))
             .await
             .map_err(map_err)
     }
@@ -598,6 +658,7 @@ fn register(registry: &mut Registry) {
         .module::<http::js::HttpEngine>()
         .module::<checks::js::Checks>()
         .module::<report::js::Reports>()
+        .module::<load::js::LoadTest>()
         .module::<auth::js::AuthSigner>()
         .module::<auth::js::OAuthCallback>()
         .class::<body::js::BodyDocument>();
@@ -652,6 +713,19 @@ mod tests {
         assert_eq!(newest.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["r3", "r2"]);
         assert_eq!(repo::testing::prune_run_reports(&conn, 1).unwrap(), 2);
         assert!(repo::testing::get_run_report(&conn, "r1").unwrap().is_none());
+        repo::testing::upsert_load_test(&conn, &serde_json::json!({ "id": "lt1", "name": "Spike" }), 0).unwrap();
+        repo::testing::save_load_test_run(
+            &conn,
+            &serde_json::json!({ "id": "lr1", "testId": "lt1", "startedAt": 5, "status": "finished" }),
+            &serde_json::json!({ "buckets": [1, 2, 3] }),
+        )
+        .unwrap();
+        assert_eq!(repo::testing::list_load_test_runs(&conn, Some("lt1"), 10).unwrap().len(), 1);
+        assert_eq!(repo::testing::get_load_test_run(&conn, "lr1").unwrap().unwrap()["buckets"][2], 3);
+        repo::testing::delete_load_test(&conn, "lt1").unwrap();
+        assert!(repo::testing::list_load_test_runs(&conn, None, 10).unwrap().is_empty());
+        assert!(repo::testing::list_load_tests(&conn).unwrap().is_empty());
+
         let schedule = serde_json::json!({ "id": "sch1", "name": "Nightly", "enabled": true, "nextRunAt": 99 });
         repo::testing::upsert_schedule(&conn, &schedule, 0).unwrap();
         repo::testing::upsert_schedule(&conn, &serde_json::json!({ "id": "sch1", "name": "Nightly", "enabled": false, "nextRunAt": null }), 0).unwrap();
@@ -707,7 +781,7 @@ mod tests {
         let backups: Vec<_> = std::fs::read_dir(dir.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let name = backups[0].as_ref().unwrap().file_name().into_string().unwrap();
-        assert!(name.starts_with("rustman-v1-before-v4-"), "{name}");
+        assert!(name.starts_with("rustman-v1-before-v5-"), "{name}");
         drop(conn);
         // Opening a current database makes no further backup.
         db::open_connection(path.to_str().unwrap()).unwrap();

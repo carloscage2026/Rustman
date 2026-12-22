@@ -46,6 +46,11 @@ fn ensure_crypto_provider() {
 /// reads and writes the cookie jar and is checked against the network
 /// grant), and bodies arrive as sent (no automatic decompression).
 pub fn build_client(retries: bool) -> Result<reqwest::Client, String> {
+    build_client_with(retries, true)
+}
+
+/// As `build_client`; without `keep_alive` every request opens a connection of its own.
+pub fn build_client_with(retries: bool, keep_alive: bool) -> Result<reqwest::Client, String> {
     ensure_crypto_provider();
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -55,6 +60,9 @@ pub fn build_client(retries: bool) -> Result<reqwest::Client, String> {
         .pool_idle_timeout(Duration::from_secs(90));
     if !retries {
         builder = builder.retry(reqwest::retry::never());
+    }
+    if !keep_alive {
+        builder = builder.pool_max_idle_per_host(0);
     }
     builder.build().map_err(|e| format!("Failed to start the HTTP client: {e}"))
 }

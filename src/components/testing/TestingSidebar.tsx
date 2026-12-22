@@ -13,16 +13,19 @@ import { countRequestSteps, passRate, useTesting } from "../../testing";
 import type { DataFileInfo, RunReport, Scenario } from "../../testing";
 import { formatLocalTime, useScheduler } from "../../scheduler";
 import type { Schedule } from "../../scheduler";
+import { useLoadTests } from "../../loadtest";
+import type { LoadTestConfig } from "../../loadtest";
 import { useWorkspace } from "../../types/contracts";
 import { formatDateTime, runStatusClasses } from "./ReportView";
 import { pickAndImportDataFile } from "./RunSettingsForm";
 
-type Group = "scenarios" | "schedules" | "data" | "runs";
+type Group = "scenarios" | "schedules" | "loads" | "data" | "runs";
 
 type Row =
   | { kind: "header"; key: string; title: string; group: Group; count: number }
   | { kind: "scenario"; key: string; scenario: Scenario; lastStatus: RunReport["status"] | null }
   | { kind: "schedule"; key: string; schedule: Schedule }
+  | { kind: "load"; key: string; test: LoadTestConfig; last: string }
   | { kind: "data"; key: string; file: DataFileInfo }
   | { kind: "run"; key: string; report: RunReport }
   | { kind: "empty"; key: string; text: string };
@@ -30,12 +33,14 @@ type Row =
 type MenuTarget =
   | { kind: "scenario"; scenario: Scenario; anchor: ViewRef | null }
   | { kind: "schedule"; schedule: Schedule; anchor: ViewRef | null }
+  | { kind: "load"; test: LoadTestConfig; anchor: ViewRef | null }
   | { kind: "data"; file: DataFileInfo; anchor: ViewRef | null };
 
 export function TestingSidebar() {
   const ws = useWorkspace();
   const testing = useTesting();
   const scheduler = useScheduler();
+  const loads = useLoadTests();
   const menu = signal<MenuTarget | null>(null);
 
   const query = computed(() => ws.sidebarSearch().trim().toLowerCase());
@@ -66,6 +71,21 @@ export function TestingSidebar() {
       out.push({ kind: "empty", key: "e:schedules", text: q ? "No matching schedules." : "Run a scenario, collection or folder at set times while Rustman runs." });
     }
     for (const sch of schedules) out.push({ kind: "schedule", key: `sch:${sch.id}`, schedule: sch });
+    const loadTests = loads.tests().filter((t) => match(t.name));
+    out.push({ kind: "header", key: "h:loads", title: "Load Tests", group: "loads", count: loadTests.length });
+    if (loadTests.length === 0) {
+      out.push({ kind: "empty", key: "e:loads", text: q ? "No matching load tests." : "Send a scenario's or collection's requests with many virtual users at once." });
+    }
+    for (const t of loadTests) {
+      const last = loads.runs().find((r) => r.testId === t.id);
+      const live = loads.live();
+      const text = live && live.testId === t.id && !live.savedResultId
+        ? `Running · ${live.snapshot?.rps ?? 0} req/s`
+        : last
+          ? `${last.thresholdsOk ? "Passed" : "Failed"} · ${last.rps} req/s · p95 ${last.p95} ms`
+          : "Not run yet";
+      out.push({ kind: "load", key: `lt:${t.id}`, test: t, last: text });
+    }
     out.push({ kind: "header", key: "h:data", title: "Data Files", group: "data", count: files.length });
     if (files.length === 0) {
       out.push({ kind: "empty", key: "e:data", text: q ? "No matching data files." : "Import a CSV or JSON file to run iterations with its rows." });
@@ -98,6 +118,9 @@ export function TestingSidebar() {
     else if (group === "schedules") {
       const sch = scheduler.createSchedule({ environmentId: ws.activeEnvId() });
       scheduler.openSchedule(sch.id);
+    } else if (group === "loads") {
+      const t = loads.createTest();
+      loads.openTest(t.id);
     }
     else if (group === "data") void pickAndImportDataFile(testing, ws);
     else void testing.clearReports();
@@ -124,6 +147,17 @@ export function TestingSidebar() {
       } else if (action === "delete") {
         testing.deleteScenario(s.id);
         ws.showToast(`Deleted scenario "${s.name}"`, "info");
+      }
+      return;
+    }
+    if (target.kind === "load") {
+      const t = target.test;
+      if (action === "run" || action === "open") loads.openTest(t.id);
+      else if (action === "duplicate") {
+        const copy = loads.duplicateTest(t.id);
+        if (copy) loads.openTest(copy.id);
+      } else if (action === "delete") {
+        loads.deleteTest(t.id);
       }
       return;
     }
@@ -158,10 +192,12 @@ export function TestingSidebar() {
           // A recycled cell renders every row kind, so each menu button keeps its own anchor.
           let scenarioMenuRef: ViewRef | null = null;
           let scheduleMenuRef: ViewRef | null = null;
+          let loadMenuRef: ViewRef | null = null;
           let dataMenuRef: ViewRef | null = null;
           const header = () => { const r = row(); return r.kind === "header" ? r : null; };
           const scn = () => { const r = row(); return r.kind === "scenario" ? r : null; };
           const sch = () => { const r = row(); return r.kind === "schedule" ? r.schedule : null; };
+          const load = () => { const r = row(); return r.kind === "load" ? r : null; };
           const file = () => { const r = row(); return r.kind === "data" ? r.file : null; };
           const run = () => { const r = row(); return r.kind === "run" ? r.report : null; };
           const empty = () => { const r = row(); return r.kind === "empty" ? r.text : null; };
@@ -171,6 +207,7 @@ export function TestingSidebar() {
             return (
               (r.kind === "scenario" && v.kind === "scenario" && v.scenarioId === r.scenario.id) ||
               (r.kind === "schedule" && v.kind === "schedule" && v.scheduleId === r.schedule.id) ||
+              (r.kind === "load" && v.kind === "loadtest" && v.testId === r.test.id) ||
               (r.kind === "run" && v.kind === "report" && v.runId === r.report.id)
             );
           };
@@ -190,7 +227,7 @@ export function TestingSidebar() {
                   class="rounded px-1.5 py-0.5 hover:bg-accent"
                 >
                   <Text class="text-[10px] font-medium text-primary">
-                    {header()?.group === "scenarios" || header()?.group === "schedules"
+                    {header()?.group === "scenarios" || header()?.group === "schedules" || header()?.group === "loads"
                       ? "+ New"
                       : header()?.group === "data"
                         ? "Import"
@@ -306,6 +343,36 @@ export function TestingSidebar() {
                 </View>
               </View>
 
+              {/* Load test */}
+              <View class={load() ? (isActive() ? "flex-row items-center gap-1 rounded bg-accent px-1" : "flex-row items-center gap-1 rounded px-1 hover:bg-accent/50") : "hidden"}>
+                <Button
+                  testID={load() ? `testing-load-${index()}` : undefined}
+                  onPress={() => {
+                    const l = load();
+                    if (l) loads.openTest(l.test.id);
+                  }}
+                  class="flex-row flex-1 items-center gap-1.5 py-1"
+                >
+                  <View class="flex-col flex-1">
+                    <Text class="text-xs text-sidebar-foreground" style={{ numberOfLines: 1 }}>{load()?.test.name ?? ""}</Text>
+                    <Text class="text-[10px] text-muted-foreground" style={{ numberOfLines: 1 }}>{load()?.last ?? ""}</Text>
+                  </View>
+                </Button>
+                <View ref={(node) => { loadMenuRef = node; }}>
+                  <Button
+                    testID={load() ? `testing-load-menu-${index()}` : undefined}
+                    accessibilityLabel="Load test actions"
+                    onPress={() => {
+                      const l = load();
+                      if (l) menu.set({ kind: "load", test: l.test, anchor: loadMenuRef });
+                    }}
+                    class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
+                  >
+                    <Text class="text-xs text-muted-foreground">⋯</Text>
+                  </Button>
+                </View>
+              </View>
+
               {/* Data file */}
               <View class={file() ? "flex-row items-center gap-1 rounded px-1 hover:bg-accent/50" : "hidden"}>
                 <View class="flex-col flex-1 py-1 pl-1">
@@ -379,6 +446,14 @@ export function TestingSidebar() {
         class={menu() ? "min-w-[160px] rounded-(--radius) border border-border bg-popover p-1" : "hidden"}
       >
         <View testID="testing-action-menu" class="flex-col">
+          <View class={menu()?.kind === "load" ? "flex-col" : "hidden"}>
+            <Button testID="testing-action-open-load" onPress={() => menuAction("open")} class="rounded px-2.5 py-1.5 hover:bg-accent">
+              <Text class="text-xs text-popover-foreground">Open</Text>
+            </Button>
+            <Button testID="testing-action-duplicate-load" onPress={() => menuAction("duplicate")} class="rounded px-2.5 py-1.5 hover:bg-accent">
+              <Text class="text-xs text-popover-foreground">Duplicate</Text>
+            </Button>
+          </View>
           <View class={menu()?.kind === "schedule" ? "flex-col" : "hidden"}>
             <Button testID="testing-action-run-schedule" onPress={() => menuAction("run")} class="rounded px-2.5 py-1.5 hover:bg-accent">
               <Text class="text-xs text-popover-foreground">Run Now</Text>

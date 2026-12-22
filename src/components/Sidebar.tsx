@@ -37,6 +37,7 @@ import {
   isWebSocketDraft,
 } from "../types/models";
 import { useTesting } from "../testing";
+import { useLoadTests } from "../loadtest";
 import { TestingSidebar } from "./testing/TestingSidebar";
 import { AppButton, MethodBadge, statusBadgeClasses, Visible } from "./ui";
 
@@ -229,6 +230,7 @@ export function Sidebar() {
   const actionMenu = signal<ActionMenuTarget | null>(null);
   const selectedEnvId = signal<string | null>(null);
   const testing = useTesting();
+  const loads = useLoadTests();
   const scenarioChoices = computed(() =>
     [...testing.scenarios()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, ADD_TO_SCENARIO_SLOTS.length),
   );
@@ -389,6 +391,10 @@ export function Sidebar() {
         });
       } else if (action === "run") {
         testing.openRunner({ collectionId: col.id, folderId: null });
+      } else if (action === "loadtest") {
+        const t = loads.createTest({ kind: "collection", collectionId: col.id, folderId: null }, `${col.name} load test`);
+        ws.setSidebarSection("testing");
+        loads.openTest(t.id);
       } else if (action === "delete") {
         ws.deleteCollection(col.id);
         ws.showToast(`Deleted collection "${col.name}"`, "info");
@@ -436,6 +442,10 @@ export function Sidebar() {
         });
       } else if (action === "run") {
         testing.openRunner({ collectionId, folderId: folder.id });
+      } else if (action === "loadtest") {
+        const t = loads.createTest({ kind: "collection", collectionId, folderId: folder.id }, `${folder.name} load test`);
+        ws.setSidebarSection("testing");
+        loads.openTest(t.id);
       } else if (action === "delete") {
         ws.deleteFolder(collectionId, folder.id);
         ws.showToast(`Deleted folder "${folder.name}"`, "info");
@@ -1116,6 +1126,13 @@ export function Sidebar() {
                 <Text class="text-xs text-emerald-400 font-medium">Run Collection…</Text>
               </Button>
               <Button
+                testID="col-action-loadtest"
+                onPress={() => handleMenuAction("loadtest")}
+                class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+              >
+                <Text class="text-xs text-popover-foreground">Load Test…</Text>
+              </Button>
+              <Button
                 testID="col-action-rename"
                 onPress={() => handleMenuAction("rename")}
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
@@ -1187,6 +1204,13 @@ export function Sidebar() {
                 class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
               >
                 <Text class="text-xs text-emerald-400 font-medium">Run Folder…</Text>
+              </Button>
+              <Button
+                testID="fld-action-loadtest"
+                onPress={() => handleMenuAction("loadtest")}
+                class="flex-row items-center rounded px-2.5 py-1.5 hover:bg-accent"
+              >
+                <Text class="text-xs text-popover-foreground">Load Test…</Text>
               </Button>
               <Button
                 testID="fld-action-rename"

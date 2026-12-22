@@ -103,6 +103,87 @@ pub fn delete_schedule(conn: &Connection, id: &str) -> DbResult<()> {
     Ok(())
 }
 
+// --- Load tests -------------------------------------------------------------------
+
+pub fn list_load_tests(conn: &Connection) -> DbResult<Vec<Value>> {
+    let mut stmt = conn.prepare("SELECT data_json FROM load_tests ORDER BY sort_order ASC, rowid ASC")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Ok(value) = serde_json::from_str(&row?) {
+            out.push(value);
+        }
+    }
+    Ok(out)
+}
+
+pub fn upsert_load_test(conn: &Connection, test: &Value, sort_order: i64) -> DbResult<()> {
+    conn.execute(
+        "INSERT INTO load_tests (id, name, data_json, sort_order, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, data_json = excluded.data_json,
+            sort_order = excluded.sort_order, updated_at = excluded.updated_at",
+        params![
+            string_field(test, "id")?,
+            string_field(test, "name").unwrap_or_default(),
+            test.to_string(),
+            sort_order,
+            now_millis(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn delete_load_test(conn: &Connection, id: &str) -> DbResult<()> {
+    conn.execute("DELETE FROM load_test_runs WHERE test_id = ?1", params![id])?;
+    conn.execute("DELETE FROM load_tests WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+/// Saves a finished run: `summary` (listed) and `data` (the whole result, read one at a time).
+pub fn save_load_test_run(conn: &Connection, summary: &Value, data: &Value) -> DbResult<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO load_test_runs (id, test_id, started_at, status, summary_json, data_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            string_field(summary, "id")?,
+            string_field(summary, "testId")?,
+            summary.get("startedAt").and_then(Value::as_i64).unwrap_or_else(now_millis),
+            string_field(summary, "status").unwrap_or_else(|_| "finished".into()),
+            summary.to_string(),
+            data.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Summaries of a test's runs (or every test's), newest first.
+pub fn list_load_test_runs(conn: &Connection, test_id: Option<&str>, limit: i64) -> DbResult<Vec<Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT summary_json FROM load_test_runs WHERE (?1 IS NULL OR test_id = ?1)
+         ORDER BY started_at DESC, rowid DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![test_id, limit.clamp(1, 1000)], |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Ok(value) = serde_json::from_str(&row?) {
+            out.push(value);
+        }
+    }
+    Ok(out)
+}
+
+pub fn get_load_test_run(conn: &Connection, id: &str) -> DbResult<Option<Value>> {
+    let text: Option<String> = conn
+        .query_row("SELECT data_json FROM load_test_runs WHERE id = ?1", params![id], |row| row.get(0))
+        .optional()?;
+    Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+pub fn delete_load_test_run(conn: &Connection, id: &str) -> DbResult<()> {
+    conn.execute("DELETE FROM load_test_runs WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 // --- Data files ---------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

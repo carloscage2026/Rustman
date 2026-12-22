@@ -191,6 +191,12 @@ pub struct DatabaseCountsDto {
     pub run_reports: i64,
     #[serde(default)]
     pub run_steps: i64,
+    #[serde(default)]
+    pub schedules: i64,
+    #[serde(default)]
+    pub load_tests: i64,
+    #[serde(default)]
+    pub load_runs: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::DbResult;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS collections (
@@ -190,6 +190,29 @@ CREATE TABLE IF NOT EXISTS schedules (
 );
 "#;
 
+/// Load test configurations and their results.
+const MIGRATION_V5_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS load_tests (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS load_test_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    test_id TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    summary_json TEXT NOT NULL,
+    data_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_load_test_runs_test
+    ON load_test_runs (test_id, started_at DESC);
+"#;
+
 #[cfg(test)]
 pub fn v1_sql_for_tests() -> String {
     MIGRATION_V1_SQL.to_string()
@@ -221,6 +244,10 @@ pub fn migrate(conn: &mut Connection) -> DbResult<()> {
     if current_version < 4 {
         tx.execute_batch(MIGRATION_V4_SQL)?;
         tx.pragma_update(None, "user_version", 4_i64)?;
+    }
+    if current_version < 5 {
+        tx.execute_batch(MIGRATION_V5_SQL)?;
+        tx.pragma_update(None, "user_version", 5_i64)?;
     }
     tx.commit()?;
     Ok(())

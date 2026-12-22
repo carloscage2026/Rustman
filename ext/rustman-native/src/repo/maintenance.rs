@@ -69,6 +69,9 @@ pub fn get_status(conn: &Connection, db_path: &str) -> DbResult<DatabaseStatusDt
         data_files: count_table(conn, "data_files")?,
         run_reports: count_table(conn, "run_reports")?,
         run_steps: count_table(conn, "run_step_results")?,
+        schedules: count_table(conn, "schedules")?,
+        load_tests: count_table(conn, "load_tests")?,
+        load_runs: count_table(conn, "load_test_runs")?,
     };
 
     Ok(DatabaseStatusDto {
@@ -177,8 +180,11 @@ pub fn export_workspace_json(
     let snapshot = load_workspace(conn)?;
     let mut value = serde_json::to_value(&snapshot)?;
     if let Some(obj) = value.as_object_mut() {
-        // Tests go along; run reports stay out (export them one by one).
+        // Tests, schedules and load tests go along; run reports and load test
+        // results stay out (export them one by one).
         obj.insert("scenarios".into(), serde_json::Value::Array(crate::repo::testing::list_scenarios(conn)?));
+        obj.insert("schedules".into(), serde_json::Value::Array(crate::repo::testing::list_schedules(conn)?));
+        obj.insert("loadTests".into(), serde_json::Value::Array(crate::repo::testing::list_load_tests(conn)?));
         let mut files = Vec::new();
         for info in crate::repo::testing::list_data_files(conn)? {
             if let Some(file) = crate::repo::testing::get_data_file(conn, &info.id)? {

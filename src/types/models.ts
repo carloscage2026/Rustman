@@ -394,7 +394,10 @@ export type MainView =
   | { kind: "scenario"; scenarioId: string }
   /** A run, live while it runs. */
   | { kind: "report"; runId: string }
-  | { kind: "schedule"; scheduleId: string };
+  | { kind: "schedule"; scheduleId: string }
+  | { kind: "loadtest"; testId: string }
+  /** A load test run: live while it runs, then its saved result. */
+  | { kind: "loadrun"; runId: string };
 
 export const REQUEST_VIEW: MainView = { kind: "request" };
 
@@ -745,6 +748,9 @@ export interface DatabaseCounts {
   dataFiles?: number;
   runReports?: number;
   runSteps?: number;
+  schedules?: number;
+  loadTests?: number;
+  loadRuns?: number;
 }
 
 export interface DatabaseStatus {
