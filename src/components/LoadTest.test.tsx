@@ -101,6 +101,8 @@ test("Load test a folder from its menu: check, confirm the hosts, watch the run,
   await app.press("id:loadtest-authorized");
   await app.press("id:loadtest-confirm-start");
   await app.waitUntil(() => app.texts().some((t) => t.startsWith("finished · ")) && app.texts().includes("80 ms"), { timeout: 8000 });
+  // Compare opens once the finished run is saved, a moment after it shows as finished.
+  await app.waitUntil(() => app.enabled("id:loadrun-tab-compare"));
   await app.press("id:loadrun-tab-compare");
   await app.press("id:loadrun-compare");
   await app.press("id:loadrun-compare-opt-run-1");

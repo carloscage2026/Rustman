@@ -9,6 +9,9 @@
  *    calls macOS-14-only `displayLinkWithTarget:selector:` on NSView teardown).
  *    Use `<Visible when={...}>`, `<DropdownMenu>`, `<ModalDialog>`, and
  *    `class={cond ? "..." : "hidden"}` instead of `<If>` for interactive UI state!
+ *    The first three create their content the first time it shows (memory:
+ *    hidden panes, dialogs and menus cost nothing until used) and only hide
+ *    it afterwards, so nothing is ever torn down.
  */
 
 import { computed, effect, List, Overlay, signal, Text, untracked, View } from "nsh";
@@ -107,18 +110,33 @@ export function statusBadgeClasses(status: number): {
 // Visible (macOS-13-safe conditional visibility without NSView teardown)
 // ---------------------------------------------------------------------------
 
+/**
+ * True from the first time `when()` is truthy on, for good. Content built
+ * under it is made on first use and then only hidden: never torn down.
+ */
+export function useShownOnce(when: () => unknown): () => boolean {
+  // Once true it reads nothing more, so it never changes again.
+  return computed<boolean>((was) => was === true || Boolean(when()));
+}
+
+/**
+ * Shows its children while `when` holds. They are created the first time it
+ * holds (a pane, tab or form the user never opens costs no views, texts or
+ * native inputs) and stay mounted, hidden, after that.
+ */
 export function Visible(props: {
   when: unknown;
   class?: string;
   testID?: string;
   children?: JSX.Element;
 }) {
+  const shown = useShownOnce(() => props.when);
   return (
     <View
       testID={props.testID}
       class={props.when ? (props.class ?? "flex-col flex-1") : "hidden"}
     >
-      {props.children}
+      <If when={shown()}>{props.children}</If>
     </View>
   );
 }
@@ -282,6 +300,8 @@ export function DropdownMenu(props: {
 }) {
   const { t } = useI18n();
   const open = signal(false);
+  // Option rows are made the first time the menu opens.
+  const opened = useShownOnce(open);
   const triggerRef = signal<ViewRef | null>(null);
   const slotIndices = useGrowOnlySlots(() => props.options.length, 8);
 
@@ -326,6 +346,7 @@ export function DropdownMenu(props: {
             : "hidden"
         }
       >
+        <If when={opened()}>
         <View class="flex-col">
           <Each of={slotIndices()} key={(slotIdx) => slotIdx}>
             {(slotIdx) => {
@@ -370,6 +391,7 @@ export function DropdownMenu(props: {
             }}
           </Each>
         </View>
+        </If>
       </Overlay>
     </View>
   );
@@ -388,6 +410,8 @@ export function ModalDialog(props: {
   children?: JSX.Element;
 }) {
   const { t } = useI18n();
+  // The dialog and its content are made the first time it opens.
+  const opened = useShownOnce(() => props.open);
   return (
     <Overlay
       onCancel={() => {
@@ -399,6 +423,7 @@ export function ModalDialog(props: {
           : "hidden"
       }
     >
+      <If when={opened()}>
       <View
         testID={props.testID}
         role="dialog"
@@ -418,6 +443,7 @@ export function ModalDialog(props: {
         </View>
         {props.children}
       </View>
+      </If>
     </Overlay>
   );
 }

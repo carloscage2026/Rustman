@@ -66,6 +66,8 @@ import type {
   Environment,
   ExportModalData,
   HistoryEntry,
+  HistorySummary,
+  StoredHistoryEntry,
   ImportModalMode,
   KeyValueRow,
   MainView,
@@ -100,6 +102,7 @@ import {
   ensureScripts,
   ensureWebSocketConfig,
   isWebSocketDraft,
+  toHistorySummary,
 } from "../types/models";
 
 export const WORKSPACE_STORAGE_KEY = "workspace";
@@ -685,29 +688,47 @@ function normalizeCollection(raw: Collection): Collection {
   };
 }
 
-function normalizeHistoryEntry(raw: HistoryEntry): HistoryEntry {
+/** A history list entry from storage; its request, if it came with one, is not kept. */
+function normalizeHistorySummary(raw: StoredHistoryEntry): HistorySummary {
   const isWs =
     raw.protocol === "websocket" ||
     raw.method === "WS" ||
-    isWebSocketDraft(raw.draft);
-  const draft = isWs
-    ? createBlankWebSocketDraft(raw.draft)
-    : normalizeDraft(raw.draft);
+    (raw.draft !== undefined && isWebSocketDraft(raw.draft));
+  const draftUrl = typeof raw.draft?.url === "string" ? raw.draft.url : "";
+  const url = typeof raw.url === "string" ? raw.url : draftUrl;
   return {
     id: typeof raw.id === "string" && raw.id ? raw.id : createId("hist"),
     timestamp: typeof raw.timestamp === "number" ? raw.timestamp : Date.now(),
     ...(isWs ? { protocol: "websocket" as const } : {}),
-    method: isWs ? "WS" : (raw.method ?? draft.method),
-    url: typeof raw.url === "string" ? raw.url : draft.url,
-    resolvedUrl:
-      typeof raw.resolvedUrl === "string" ? raw.resolvedUrl : draft.url,
+    method: isWs ? "WS" : (raw.method ?? raw.draft?.method ?? "GET"),
+    url,
+    resolvedUrl: typeof raw.resolvedUrl === "string" ? raw.resolvedUrl : url,
     status: typeof raw.status === "number" ? raw.status : null,
     statusText: typeof raw.statusText === "string" ? raw.statusText : "",
     elapsedMs: typeof raw.elapsedMs === "number" ? raw.elapsedMs : 0,
     sizeBytes: typeof raw.sizeBytes === "number" ? raw.sizeBytes : 0,
     errorMessage: typeof raw.errorMessage === "string" ? raw.errorMessage : null,
-    draft,
+    name:
+      typeof raw.name === "string"
+        ? raw.name
+        : typeof raw.draft?.name === "string"
+          ? raw.draft.name
+          : "",
   };
+}
+
+function normalizeHistoryEntry(raw: HistoryEntry): HistoryEntry {
+  const summary = normalizeHistorySummary(raw);
+  const draft =
+    summary.protocol === "websocket"
+      ? createBlankWebSocketDraft(raw.draft)
+      : normalizeDraft(raw.draft);
+  return { ...summary, draft };
+}
+
+/** `raw` normalized: in full when it has its request, else as a summary. */
+function normalizeStoredHistoryEntry(raw: StoredHistoryEntry): StoredHistoryEntry {
+  return raw.draft ? normalizeHistoryEntry({ ...raw, draft: raw.draft }) : normalizeHistorySummary(raw);
 }
 
 function normalizeEnvironment(raw: Environment): Environment {
@@ -811,7 +832,8 @@ export function createWorkspaceStore(
     clampHistoryLimit(options?.defaultHistoryLimit ?? DEFAULT_HISTORY_LIMIT),
   );
   const collections = signal<Collection[]>(seedCols);
-  const history = signal<HistoryEntry[]>([]);
+  // Summaries only: an entry's request is read when it is opened.
+  const history = signal<HistorySummary[]>([]);
   const environments = signal<Environment[]>(seedEnvs);
   const activeEnvId = signal<string | null>(seedEnvs[0]?.id ?? null);
   const globals = signal<EnvVariable[]>([]);
@@ -1073,7 +1095,7 @@ export function createWorkspaceStore(
 
   function prependHistoryEntry(entry: HistoryEntry): void {
     const limit = historyLimit();
-    history.update((prev) => [entry, ...prev].slice(0, limit));
+    history.update((prev) => [toHistorySummary(entry), ...prev].slice(0, limit));
     runPersist(() => repo.appendHistory(entry, limit));
   }
 
@@ -1090,7 +1112,7 @@ export function createWorkspaceStore(
           const sanitizedCols = loaded.collections.map(normalizeCollection);
           const sanitizedHist = loaded.history
             .slice(0, limit)
-            .map(normalizeHistoryEntry);
+            .map(normalizeHistorySummary);
           const sanitizedEnvs = loaded.environments.map(normalizeEnvironment);
           const validActiveEnvId =
             loaded.activeEnvId &&
@@ -2672,8 +2694,16 @@ export function createWorkspaceStore(
     // History actions
     // -----------------------------------------------------------------------
 
-    openHistoryEntry(entry: HistoryEntry): void {
-      store.newTab(cloneRequestDraft(entry.draft));
+    async openHistoryEntry(entry: HistorySummary): Promise<boolean> {
+      let stored: HistoryEntry | null = null;
+      try {
+        stored = await repo.getHistoryEntry(entry.id);
+      } catch {
+        stored = null;
+      }
+      if (!stored) return false;
+      store.newTab(cloneRequestDraft(normalizeHistoryEntry(stored).draft));
+      return true;
     },
 
     deleteHistoryEntry(entryId: string): void {
@@ -3022,9 +3052,10 @@ export function createWorkspaceStore(
       const nextCols = result.nextCollections.map(normalizeCollection);
       const nextEnvs = result.nextEnvironments.map(normalizeEnvironment);
       const nextGlobals = normalizeEnvVarList(result.nextGlobals);
+      // Imported entries come with their requests, the existing ones as summaries.
       const nextHist = result.nextHistory
         .slice(0, limit)
-        .map(normalizeHistoryEntry);
+        .map(normalizeStoredHistoryEntry);
       const nextEnvId =
         result.nextActiveEnvId !== null &&
         nextEnvs.some((e) => e.id === result.nextActiveEnvId)
@@ -3042,10 +3073,16 @@ export function createWorkspaceStore(
         sidebarExpandedIds.set(nextExpanded);
         environments.set(nextEnvs);
         globals.set(nextGlobals);
-        history.set(nextHist);
+        history.set(nextHist.map(toHistorySummary));
         activeEnvId.set(nextEnvId);
       });
-      runPersist(() => repo.replaceWorkspace(buildWorkspaceState(true)));
+      // The imported requests are written with the entries; stored ones are kept.
+      runPersist(() =>
+        repo.replaceWorkspace({
+          ...buildWorkspaceState(true),
+          history: nextHist.map(sanitizeHistoryEntryForPersist),
+        }),
+      );
 
       const r = result.report;
       const colChanged =

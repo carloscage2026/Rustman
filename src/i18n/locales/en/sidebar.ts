@@ -49,6 +49,7 @@ export const EN_SIDEBAR_MESSAGES = {
   "sidebar.history.emptyMatching": "No matching history",
   "sidebar.history.empty": "No request history yet",
   "sidebar.history.emptyHint": "Send a request to record it here.",
+  "sidebar.history.entryMissing": "This history entry could not be read. It may have been deleted.",
   "sidebar.envs.title": "Environments",
   "sidebar.envs.globals": "Globals",
   "sidebar.envs.active": "Active",

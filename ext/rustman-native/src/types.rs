@@ -111,7 +111,13 @@ pub struct HistoryEntryDto {
     #[serde(default)]
     pub size_bytes: i64,
     pub error_message: Option<String>,
-    pub draft: Value,
+    /// The request's name (`draft.name`), as a summary carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The request as it was sent. Summaries (the history list's load) leave
+    /// it out, and so may entries sent back to a replace: theirs is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

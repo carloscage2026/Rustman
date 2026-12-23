@@ -410,16 +410,10 @@ function WorkspaceShell() {
           />
         </View>
 
-        {/* Collapsible Postman-style Console Drawer (persistent view for macOS 13 safety) */}
-        <View
-          class={
-            ws.consoleOpen()
-              ? "h-[240px] flex-col"
-              : "hidden"
-          }
-        >
+        {/* Collapsible Postman-style Console Drawer: made on first open, then only hidden (macOS 13 safety) */}
+        <Visible when={ws.consoleOpen()} class="h-[240px] flex-col">
           <ConsoleDrawer />
-        </View>
+        </Visible>
 
         <StatusBar />
 

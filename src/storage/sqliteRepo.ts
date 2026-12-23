@@ -17,16 +17,21 @@ import type {
   EnvVariable,
   Environment,
   HistoryEntry,
+  HttpMethod,
   PersistedSessionTab,
   PersistedWorkspaceSnapshot,
   PersistedWorkspaceState,
+  RequestDraft,
   RequestTab,
   SidebarSection,
+  StoredHistoryEntry,
 } from "../types/models";
 import {
   DEFAULT_HISTORY_LIMIT,
   cloneAuth,
   cloneRequestDraft,
+  createBlankRequestDraft,
+  createBlankWebSocketDraft,
   ensureScripts,
 } from "../types/models";
 import {
@@ -44,6 +49,7 @@ export interface SqliteNativeBridge {
   open(dbPath: string): Promise<string>;
   close(dbPath?: string | null): Promise<void>;
   loadWorkspace(dbPath: string): Promise<string>;
+  getHistoryEntry(dbPath: string, entryId: string): Promise<string>;
   seedWorkspace(dbPath: string, payloadJson: string): Promise<void>;
   replaceWorkspace(dbPath: string, payloadJson: string): Promise<void>;
   upsertCollection(
@@ -165,13 +171,29 @@ export function sanitizeCollectionForPersist(col: Collection): Collection {
   };
 }
 
-export function sanitizeHistoryEntryForPersist(
-  entry: HistoryEntry,
-): HistoryEntry {
-  return {
-    ...entry,
-    draft: cloneRequestDraft(entry.draft, true),
-  };
+/** A copy to store; an entry without its request (a summary) stays one. */
+export function sanitizeHistoryEntryForPersist(entry: HistoryEntry): HistoryEntry;
+export function sanitizeHistoryEntryForPersist(entry: StoredHistoryEntry): StoredHistoryEntry;
+export function sanitizeHistoryEntryForPersist(entry: StoredHistoryEntry): StoredHistoryEntry {
+  return entry.draft ? { ...entry, draft: cloneRequestDraft(entry.draft, true) } : { ...entry };
+}
+
+/** A request made from what a history entry says of it, when its own is gone. */
+function draftFromHistoryFields(entry: StoredHistoryEntry): RequestDraft {
+  const named = entry.name ? { name: entry.name } : {};
+  return entry.method === "WS" || entry.protocol === "websocket"
+    ? createBlankWebSocketDraft({ ...named, url: entry.url })
+    : createBlankRequestDraft({ ...named, method: entry.method as HttpMethod, url: entry.url });
+}
+
+/** `next` with each entry's request: its own, else the one `stored` has for its id. */
+function withStoredHistoryDrafts(
+  next: readonly StoredHistoryEntry[],
+  stored: readonly StoredHistoryEntry[],
+): HistoryEntry[] {
+  const drafts = new Map<string, RequestDraft>();
+  for (const h of stored) if (h.draft) drafts.set(h.id, h.draft);
+  return next.map((h) => ({ ...h, draft: h.draft ?? drafts.get(h.id) ?? draftFromHistoryFields(h) }));
 }
 
 export function sanitizeSessionTabForPersist(
@@ -297,6 +319,15 @@ export function createSqliteWorkspaceRepository(
         const raw = await bridge.loadWorkspace(resolvedDbPath);
         if (!raw) return null;
         return JSON.parse(raw) as PersistedWorkspaceState;
+      });
+    },
+
+    async getHistoryEntry(entryId: string): Promise<HistoryEntry | null> {
+      // Queued behind pending writes, so an entry just appended is found.
+      return enqueue(async () => {
+        const raw = await bridge.getHistoryEntry(resolvedDbPath, entryId);
+        const entry = raw ? (JSON.parse(raw) as StoredHistoryEntry | null) : null;
+        return entry?.draft ? (entry as HistoryEntry) : null;
       });
     },
 
@@ -691,6 +722,9 @@ interface LegacySessionBlob {
   activeTabId: string | null;
 }
 
+/** The legacy repository's state: its history entries always hold their requests. */
+type LegacyWorkspaceState = Omit<PersistedWorkspaceState, "history"> & { history: HistoryEntry[] };
+
 /**
  * Wraps a legacy `StoreAdapter` (such as `createMemoryStoreAdapter` or NSH
  * `Storage` KV) behind the incremental `WorkspaceRepository` contract so
@@ -699,7 +733,7 @@ interface LegacySessionBlob {
 export function createLegacyAdapterWorkspaceRepository(
   adapter: StoreAdapter,
 ): WorkspaceRepository {
-  let state: PersistedWorkspaceState = {
+  let state: LegacyWorkspaceState = {
     initialized: false,
     collections: [],
     history: [],
@@ -714,13 +748,20 @@ export function createLegacyAdapterWorkspaceRepository(
     historyLimit: DEFAULT_HISTORY_LIMIT,
   };
 
+  /** `next` as the state, its history entries keeping the requests stored for them. */
+  function legacyStateFrom(next: PersistedWorkspaceState): LegacyWorkspaceState {
+    // Both lists hold sanitized entries already.
+    const sanitized = sanitizeWorkspaceStateForPersist({ ...next, initialized: true });
+    return { ...sanitized, history: withStoredHistoryDrafts(sanitized.history, state.history) };
+  }
+
   async function flushSnapshot(): Promise<void> {
     const snap: PersistedWorkspaceSnapshot = {
       version: 2,
       collections: state.collections.map(sanitizeCollectionForPersist),
       history: state.history
         .slice(0, state.historyLimit)
-        .map(sanitizeHistoryEntryForPersist),
+        .map((h) => sanitizeHistoryEntryForPersist(h)),
       environments: state.environments.map((e) => ({
         ...e,
         variables: e.variables.map((v) => ({ ...v })),
@@ -845,13 +886,13 @@ export function createLegacyAdapterWorkspaceRepository(
 
     async seedWorkspace(next: PersistedWorkspaceState): Promise<void> {
       if (state.initialized) return;
-      state = sanitizeWorkspaceStateForPersist({ ...next, initialized: true });
+      state = legacyStateFrom(next);
       // Do not write seed immediately into legacy memory adapters until first user mutation,
       // preserving original WorkspaceStore first-launch behavior for existing tests.
     },
 
     async replaceWorkspace(next: PersistedWorkspaceState): Promise<void> {
-      state = sanitizeWorkspaceStateForPersist({ ...next, initialized: true });
+      state = legacyStateFrom(next);
       await flushSnapshot();
       await flushSettings();
     },
@@ -1023,6 +1064,11 @@ export function createLegacyAdapterWorkspaceRepository(
         .sort((a, b) => b.timestamp - a.timestamp)
         .slice(0, limit);
       await flushSnapshot();
+    },
+
+    async getHistoryEntry(entryId: string): Promise<HistoryEntry | null> {
+      const entry = state.history.find((h) => h.id === entryId);
+      return entry ? sanitizeHistoryEntryForPersist(entry) : null;
     },
 
     async deleteHistory(entryId: string): Promise<void> {

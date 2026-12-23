@@ -6,7 +6,7 @@ use rusqlite::backup::Backup;
 
 use crate::db::is_memory_path;
 use crate::error::{DbError, DbResult};
-use crate::repo::bootstrap::load_workspace;
+use crate::repo::bootstrap::{HistoryDetail, load_workspace};
 use crate::repo::settings::{KEY_HISTORY_LIMIT, get_i64_setting};
 use crate::types::{
     DEFAULT_HISTORY_LIMIT, DatabaseBackupResultDto, DatabaseCountsDto, DatabaseIntegrityReportDto,
@@ -177,7 +177,7 @@ pub fn export_workspace_json(
         std::fs::create_dir_all(parent)?;
     }
 
-    let snapshot = load_workspace(conn)?;
+    let snapshot = load_workspace(conn, HistoryDetail::Full)?;
     let mut value = serde_json::to_value(&snapshot)?;
     if let Some(obj) = value.as_object_mut() {
         // Tests, schedules and load tests go along; run reports and load test

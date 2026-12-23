@@ -22,6 +22,7 @@ import type {
   Environment,
   ExportModalData,
   HistoryEntry,
+  HistorySummary,
   ImportModalMode,
   KeyValueRow,
   MainView,
@@ -83,6 +84,8 @@ export interface WorkspaceRepository {
   ): Promise<void>;
 
   appendHistory(entry: HistoryEntry, limit: number): Promise<void>;
+  /** The entry with its request, `null` when there is none with this id. */
+  getHistoryEntry(entryId: string): Promise<HistoryEntry | null>;
   deleteHistory(entryId: string): Promise<void>;
   clearHistory(): Promise<void>;
   pruneHistory(limit: number): Promise<number>;
@@ -108,7 +111,8 @@ export interface WorkspaceStore {
   storageBackend(): DatabaseBackendKind;
   historyLimit(): number;
   collections(): Collection[];
-  history(): HistoryEntry[];
+  /** The history list, without the requests (`openHistoryEntry` reads one). */
+  history(): HistorySummary[];
   environments(): Environment[];
   activeEnvId(): string | null;
   activeEnvironment(): Environment | null;
@@ -224,7 +228,8 @@ export interface WorkspaceStore {
   exportActiveRequestAsCurl(): string;
 
   // History actions
-  openHistoryEntry(entry: HistoryEntry): void;
+  /** Opens the entry's request in a new tab; false when storage no longer has it. */
+  openHistoryEntry(entry: HistorySummary): Promise<boolean>;
   deleteHistoryEntry(entryId: string): void;
   clearHistory(): void;
   setHistoryLimit(limit: number): Promise<number>;

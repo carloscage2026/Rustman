@@ -1091,11 +1091,14 @@ describe("WorkspaceStore", () => {
     }
 
     // 4. Replay history entry into a new tab, delete one entry, and clear all
+    // The list holds summaries; opening an entry reads its request from storage.
     const entryToReplay = ws.history()[0];
+    expect("draft" in entryToReplay).toBe(false);
     const tabsBefore = ws.tabs().length;
-    ws.openHistoryEntry(entryToReplay);
+    expect(await ws.openHistoryEntry(entryToReplay)).toBe(true);
     expect(ws.tabs()).toHaveLength(tabsBefore + 1);
-    expect(ws.activeTab().draft.url).toBe(entryToReplay.draft.url);
+    expect(ws.activeTab().draft.url).toBe(entryToReplay.url);
+    expect(ws.activeTab().draft.name).toBe(entryToReplay.name);
 
     ws.deleteHistoryEntry(entryToReplay.id);
     expect(ws.history()).toHaveLength(199);

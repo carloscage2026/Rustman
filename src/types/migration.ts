@@ -7,6 +7,7 @@ import type {
   EnvVariable,
   Environment,
   HistoryEntry,
+  StoredHistoryEntry,
 } from "./models";
 
 export type MigrationSourceKind = "local-auto" | "files" | "paste";
@@ -121,7 +122,8 @@ export interface MigrationExecutionResult {
   nextCollections: Collection[];
   nextEnvironments: Environment[];
   nextGlobals: EnvVariable[];
-  nextHistory: HistoryEntry[];
+  /** Imported entries with their requests, then the existing ones as they came (summaries). */
+  nextHistory: StoredHistoryEntry[];
   nextActiveEnvId: string | null;
   report: MigrationReport;
 }

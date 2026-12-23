@@ -12,6 +12,7 @@ import {
 } from "../types/models";
 import { createStoreAdapter } from "./adapter";
 import { createSqliteWorkspaceRepository } from "./sqliteRepo";
+import { applyPostmanMigration } from "./postmanMigration";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -297,6 +298,95 @@ describe("SQLite Native Persistent Storage", () => {
     } catch {
       // ignore
     }
+  });
+
+  test("keeps history summaries in memory and reads each request from SQLite on replay and after imports", async () => {
+    const tmpDir = makeTempDir("history");
+    const url = "https://sqlite-test.local/orders";
+    const repo1 = createSqliteWorkspaceRepository({ dataDir: tmpDir });
+    const ws1 = createWorkspaceStore(repo1, { saveDebounceMs: 10 });
+    await waitFor(() => ws1.ready());
+
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () =>
+        new Response("{}", { status: 200, statusText: "OK", headers: { "content-type": "application/json" } })) as typeof fetch;
+      ws1.updateActiveDraft((d) => ({
+        ...d,
+        name: "List Orders",
+        headers: [createKeyValueRow("X-Trace", "abc", true)],
+      }));
+      ws1.setActiveUrl(url);
+      for (let i = 0; i < 3; i++) await ws1.sendActiveRequest();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    // Entries sent in this session are summaries too, and open at once.
+    expect(ws1.history()).toHaveLength(3);
+    expect("draft" in ws1.history()[0]).toBe(false);
+    expect(await ws1.openHistoryEntry(ws1.history()[0])).toBe(true);
+    expect(ws1.activeTab().draft.headers.some((h) => h.key === "X-Trace")).toBe(true);
+    await ws1.flushPersistence();
+    await repo1.close?.();
+
+    // After a restart the list loads without the requests.
+    const repo2 = createSqliteWorkspaceRepository({ dataDir: tmpDir });
+    const ws2 = createWorkspaceStore(repo2, { saveDebounceMs: 10 });
+    await waitFor(() => ws2.ready() && ws2.history().length === 3);
+    const loaded = ws2.history()[0];
+    expect("draft" in loaded).toBe(false);
+    expect(loaded.name).toBe("List Orders");
+    expect(loaded.url).toBe(url);
+    expect(await ws2.openHistoryEntry(loaded)).toBe(true);
+    expect(ws2.activeTab().draft.url).toBe(url);
+    expect(ws2.activeTab().draft.headers.find((h) => h.key === "X-Trace")?.value).toBe("abc");
+    expect(await ws2.openHistoryEntry({ ...loaded, id: "hist_gone" })).toBe(false);
+
+    // A Postman import adds its entries and keeps the stored requests of the others.
+    const imported = {
+      id: createId("hist"),
+      timestamp: Date.now() + 60_000,
+      method: "POST" as const,
+      url: "https://imported.test/items",
+      resolvedUrl: "https://imported.test/items",
+      status: 201,
+      statusText: "Created",
+      elapsedMs: 12,
+      sizeBytes: 10,
+      errorMessage: null,
+      draft: createBlankRequestDraft({ name: "Imported Item", method: "POST", url: "https://imported.test/items" }),
+    };
+    const migration = applyPostmanMigration(
+      {
+        collections: ws2.collections(),
+        environments: ws2.environments(),
+        globals: ws2.globals(),
+        history: ws2.history(),
+        activeEnvId: ws2.activeEnvId(),
+      },
+      { sourceLabels: ["test"], collections: [], environments: [], globals: [], history: [imported], warnings: [] },
+      { collectionScanIds: [], environmentScanIds: [], includeGlobals: false, includeHistory: true },
+      { conflictStrategy: "skip", preserveFolderHierarchy: true, activateFirstImportedEnv: false },
+    );
+    ws2.applyMigrationResult(migration);
+    expect(ws2.history()).toHaveLength(4);
+    expect(ws2.history().every((h) => !("draft" in h))).toBe(true);
+    await ws2.flushPersistence();
+    await repo2.close?.();
+
+    const repo3 = createSqliteWorkspaceRepository({ dataDir: tmpDir });
+    const ws3 = createWorkspaceStore(repo3, { saveDebounceMs: 10 });
+    await waitFor(() => ws3.ready() && ws3.history().length === 4);
+    expect(ws3.history()[0].name).toBe("Imported Item");
+    for (const entry of ws3.history()) {
+      expect(await ws3.openHistoryEntry(entry)).toBe(true);
+      if (entry.url === url) {
+        expect(ws3.activeTab().draft.headers.find((h) => h.key === "X-Trace")?.value).toBe("abc");
+      } else {
+        expect(ws3.activeTab().draft.method).toBe("POST");
+      }
+    }
+    await repo3.close?.();
   });
 
   test("persists sidebarExpandedIds (default collapsed) across restarts and prunes deleted collections/folders", async () => {

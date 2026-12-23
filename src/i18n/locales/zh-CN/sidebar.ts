@@ -51,6 +51,7 @@ export const ZH_CN_SIDEBAR_MESSAGES: Record<keyof typeof EN_SIDEBAR_MESSAGES, st
   "sidebar.history.emptyMatching": "无匹配的历史记录",
   "sidebar.history.empty": "暂无请求历史",
   "sidebar.history.emptyHint": "发送请求后将在此记录。",
+  "sidebar.history.entryMissing": "无法读取这条历史记录，它可能已被删除。",
   "sidebar.envs.title": "环境",
   "sidebar.envs.globals": "全局变量",
   "sidebar.envs.active": "当前",

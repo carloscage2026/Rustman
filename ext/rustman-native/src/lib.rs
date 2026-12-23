@@ -51,12 +51,24 @@ impl SqliteStore {
         .map_err(map_err)
     }
 
-    /// Loads the full normalized workspace state (collections, envs, globals, history, session tabs, settings).
+    /// Loads the normalized workspace state (collections, envs, globals, session tabs, settings)
+    /// with history summaries: entries without their drafts (`get_history_entry` reads one).
     pub async fn load_workspace(db_path: String) -> Result<String, String> {
         run_db(move |reg| {
             let conn = reg.get_or_open(&db_path)?;
-            let state = repo::bootstrap::load_workspace(conn)?;
+            let state = repo::bootstrap::load_workspace(conn, repo::bootstrap::HistoryDetail::Summaries)?;
             Ok(serde_json::to_string(&state)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Reads one history entry with the request it sent, as JSON (`null` when none has `entry_id`).
+    pub async fn get_history_entry(db_path: String, entry_id: String) -> Result<String, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            let entry = repo::history::get_history_entry(conn, &entry_id)?;
+            Ok(serde_json::to_string(&entry)?)
         })
         .await
         .map_err(map_err)
@@ -865,7 +877,7 @@ mod tests {
 
         repo::collections::upsert_collection_tree(&mut conn, &col, 0).unwrap();
 
-        let loaded = repo::bootstrap::load_workspace(&conn).unwrap();
+        let loaded = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
         assert!(loaded.initialized);
         assert_eq!(loaded.collections.len(), 1);
         let c = &loaded.collections[0];
@@ -881,7 +893,7 @@ mod tests {
 
         // Deleting parent folder cascades nested folders & requests
         repo::collections::delete_folder(&mut conn, "fld_1").unwrap();
-        let after_fld_del = repo::bootstrap::load_workspace(&conn).unwrap();
+        let after_fld_del = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
         assert!(after_fld_del.collections[0].folders.is_empty());
         assert_eq!(after_fld_del.collections[0].requests.len(), 1);
 
@@ -909,12 +921,13 @@ mod tests {
                 elapsed_ms: 10,
                 size_bytes: 128,
                 error_message: None,
-                draft: sample_draft("Req", "GET", &format!("https://example.com/{i}")),
+                name: None,
+                draft: Some(sample_draft("Req", "GET", &format!("https://example.com/{i}"))),
             };
             repo::history::append_history(&mut conn, &entry, 55).unwrap();
         }
 
-        let loaded = repo::bootstrap::load_workspace(&conn).unwrap();
+        let loaded = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
         assert_eq!(loaded.history.len(), 55);
         assert_eq!(loaded.history[0].id, "hist_65");
         assert_eq!(loaded.history[54].id, "hist_11");
@@ -922,7 +935,7 @@ mod tests {
         // Lower limit and prune
         let pruned = repo::history::prune_history(&mut conn, 50).unwrap();
         assert_eq!(pruned, 5);
-        let after_prune = repo::bootstrap::load_workspace(&conn).unwrap();
+        let after_prune = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
         assert_eq!(after_prune.history.len(), 50);
         assert_eq!(after_prune.history[0].id, "hist_65");
     }
@@ -981,7 +994,7 @@ mod tests {
         ];
         repo::session::save_session(&mut conn, &tabs, Some("tab_2")).unwrap();
 
-        let state = repo::bootstrap::load_workspace(&conn).unwrap();
+        let state = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
         assert_eq!(state.tabs.len(), 2);
         assert_eq!(state.active_tab_id.as_deref(), Some("tab_2"));
         assert_eq!(state.tabs[0].active_request_tab, "body");
@@ -998,7 +1011,7 @@ mod tests {
             repo::maintenance::backup_database(&conn, &backup_path.to_string_lossy()).unwrap();
         assert!(backup_res.size_bytes > 0);
         let backup_conn = db::open_connection(&backup_res.path).unwrap();
-        let backup_state = repo::bootstrap::load_workspace(&backup_conn).unwrap();
+        let backup_state = repo::bootstrap::load_workspace(&backup_conn, repo::bootstrap::HistoryDetail::Full).unwrap();
         assert_eq!(backup_state.environments.len(), 1);
         assert_eq!(backup_state.tabs.len(), 2);
 
@@ -1018,7 +1031,7 @@ mod tests {
 
         // Delete active env resets activeEnvId
         repo::variables::delete_environment(&mut conn, "env_prod").unwrap();
-        let after_env_del = repo::bootstrap::load_workspace(&conn).unwrap();
+        let after_env_del = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
         assert!(after_env_del.environments.is_empty());
         assert_eq!(after_env_del.active_env_id, None);
 
@@ -1104,16 +1117,114 @@ mod tests {
             elapsed_ms: 42,
             size_bytes: 0,
             error_message: None,
-            draft: ws_draft,
+            name: None,
+            draft: Some(ws_draft),
         };
         repo::history::append_history(&mut conn, &hist, 100).unwrap();
 
-        let loaded = repo::bootstrap::load_workspace(&conn).unwrap();
+        let loaded = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
         assert_eq!(loaded.collections[0].requests[0].draft["protocol"], "websocket");
         assert_eq!(loaded.collections[0].requests[0].draft["ws"]["messageFormat"], "json");
         assert_eq!(loaded.tabs[0].active_request_tab, "message");
         assert_eq!(loaded.tabs[0].draft["protocol"], "websocket");
         assert_eq!(loaded.history[0].method, "WS");
         assert_eq!(loaded.history[0].status, Some(101));
+    }
+
+    fn history_entry(i: i64, name: &str) -> HistoryEntryDto {
+        HistoryEntryDto {
+            id: format!("hist_{i}"),
+            timestamp: 1_000 + i,
+            method: "POST".into(),
+            url: format!("https://example.com/{i}"),
+            resolved_url: format!("https://example.com/{i}"),
+            status: Some(200),
+            status_text: "OK".into(),
+            elapsed_ms: 10,
+            size_bytes: 128,
+            error_message: None,
+            name: None,
+            draft: Some(sample_draft(name, "POST", &format!("https://example.com/{i}"))),
+        }
+    }
+
+    #[test]
+    fn history_loads_as_summaries_and_one_entry_reads_in_full() {
+        use repo::bootstrap::HistoryDetail;
+        let mut conn = db::open_connection(":memory:test-hist-summaries").unwrap();
+        for i in 1..=3 {
+            repo::history::append_history(&mut conn, &history_entry(i, &format!("Req {i}")), 100).unwrap();
+        }
+        conn.execute("UPDATE history_entries SET draft_json = 'not json' WHERE id = 'hist_1'", [])
+            .unwrap();
+
+        let state = repo::bootstrap::load_workspace(&conn, HistoryDetail::Summaries).unwrap();
+        assert_eq!(state.history.len(), 3);
+        assert!(state.history.iter().all(|h| h.draft.is_none()));
+        assert_eq!(state.history[0].id, "hist_3");
+        assert_eq!(state.history[0].name.as_deref(), Some("Req 3"));
+        assert_eq!(state.history[0].status, Some(200));
+        // A draft that is not JSON gives no name, and the load still works.
+        assert_eq!(state.history[2].name, None);
+        // Summaries cross to JS without a `draft` key.
+        let json = serde_json::to_value(&state.history[0]).unwrap();
+        assert!(json.get("draft").is_none());
+        assert_eq!(json["name"], "Req 3");
+
+        let full = repo::history::get_history_entry(&conn, "hist_2").unwrap().unwrap();
+        assert_eq!(full.draft.unwrap()["name"], "Req 2");
+        let broken = repo::history::get_history_entry(&conn, "hist_1").unwrap().unwrap();
+        assert_eq!(broken.draft, Some(serde_json::json!({})));
+        assert!(repo::history::get_history_entry(&conn, "hist_404").unwrap().is_none());
+
+        // Exports keep the drafts.
+        let full_state = repo::bootstrap::load_workspace(&conn, HistoryDetail::Full).unwrap();
+        assert!(full_state.history.iter().all(|h| h.draft.is_some()));
+        let export_path = std::env::temp_dir()
+            .join(format!("rustman-history-export-{}.json", std::process::id()));
+        let export_res =
+            repo::maintenance::export_workspace_json(&conn, &export_path.to_string_lossy()).unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&export_res.path).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&export_res.path);
+        let history = exported["history"].as_array().unwrap();
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0]["draft"]["name"], "Req 3");
+        assert!(history.iter().all(|h| h["draft"].is_object()));
+    }
+
+    #[test]
+    fn replacing_the_workspace_keeps_the_drafts_of_history_summaries() {
+        use repo::bootstrap::HistoryDetail;
+        let mut conn = db::open_connection(":memory:test-hist-replace").unwrap();
+        for i in 1..=3 {
+            repo::history::append_history(&mut conn, &history_entry(i, &format!("Req {i}")), 100).unwrap();
+        }
+
+        // What the app sends back: summaries as it loaded them (one changed,
+        // one left out), an imported entry with its draft, and a summary of an
+        // entry the database does not have.
+        let mut state = repo::bootstrap::load_workspace(&conn, HistoryDetail::Summaries).unwrap();
+        let mut kept = state.history[0].clone();
+        assert_eq!(kept.id, "hist_3");
+        kept.status = Some(500);
+        let mut unknown = history_entry(7, "Lost");
+        unknown.draft = None;
+        unknown.name = Some("Lost".into());
+        state.history = vec![history_entry(9, "Imported"), kept, state.history[1].clone(), unknown];
+        repo::bootstrap::replace_workspace(&mut conn, &state).unwrap();
+
+        let after = repo::bootstrap::load_workspace(&conn, HistoryDetail::Full).unwrap();
+        let ids: Vec<&str> = after.history.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, ["hist_9", "hist_7", "hist_3", "hist_2"]);
+        let by_id = |id: &str| after.history.iter().find(|h| h.id == id).unwrap().clone();
+        assert_eq!(by_id("hist_9").draft.unwrap()["name"], "Imported");
+        assert_eq!(by_id("hist_3").draft.unwrap()["name"], "Req 3");
+        assert_eq!(by_id("hist_3").status, Some(500));
+        assert_eq!(by_id("hist_2").draft.unwrap()["name"], "Req 2");
+        let lost = by_id("hist_7").draft.unwrap();
+        assert_eq!(lost["name"], "Lost");
+        assert_eq!(lost["method"], "POST");
+        assert_eq!(lost["url"], "https://example.com/7");
     }
 }

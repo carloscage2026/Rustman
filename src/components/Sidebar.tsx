@@ -29,7 +29,7 @@ import type {
   CollectionRequestItem,
   EnvVariable,
   Environment,
-  HistoryEntry,
+  HistorySummary,
 } from "../types/models";
 import {
   createEnvVariable,
@@ -546,7 +546,7 @@ export function Sidebar() {
   // History State
   // -------------------------------------------------------------------------
 
-  const filteredHistory = computed<HistoryEntry[]>(() => {
+  const filteredHistory = computed<HistorySummary[]>(() => {
     const q = normalizedQuery();
     const list = ws.history();
     if (!q) return list;
@@ -555,11 +555,18 @@ export function Sidebar() {
         h.method.toLowerCase().includes(q) ||
         h.url.toLowerCase().includes(q) ||
         h.resolvedUrl.toLowerCase().includes(q) ||
-        h.draft.name.toLowerCase().includes(q) ||
+        h.name.toLowerCase().includes(q) ||
         (h.status !== null && String(h.status).includes(q)) ||
         (h.errorMessage !== null && h.errorMessage.toLowerCase().includes(q)),
     );
   });
+
+  /** Opens the entry's request, read from storage, in a new tab. */
+  async function openHistory(entry: HistorySummary): Promise<void> {
+    if (!(await ws.openHistoryEntry(entry))) {
+      ws.showToast(t("sidebar.history.entryMissing"), "error");
+    }
+  }
 
   // -------------------------------------------------------------------------
   // Environments State & Actions
@@ -1474,7 +1481,7 @@ export function Sidebar() {
                 <Button
                   testID={`history-item-${index()}`}
                   accessibilityLabel={`Replay ${entry().method} ${entry().url}`}
-                  onPress={() => ws.openHistoryEntry(entry())}
+                  onPress={() => void openHistory(entry())}
                   class="flex-col flex-1 px-2 py-1.5 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-1.5">

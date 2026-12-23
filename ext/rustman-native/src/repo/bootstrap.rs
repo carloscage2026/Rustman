@@ -4,7 +4,10 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::DbResult;
 use crate::repo::collections::upsert_collection_tree_in_conn;
-use crate::repo::history::{insert_history_in_conn, load_history, prune_history_in_conn};
+use crate::repo::history::{
+    insert_history_in_conn, load_history, load_history_summaries, prune_history_in_conn,
+    retain_history_in_conn,
+};
 use crate::repo::session::{load_session_tabs, save_session_in_conn};
 use crate::repo::settings::{
     KEY_ACTIVE_ENV_ID, KEY_ACTIVE_TAB_ID, KEY_HISTORY_LIMIT, KEY_RESPONSE_WORD_WRAP,
@@ -71,7 +74,16 @@ fn build_folder_tree(
     })
 }
 
-pub fn load_workspace(conn: &Connection) -> DbResult<WorkspaceStateDto> {
+/// How much of each history entry a workspace load reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryDetail {
+    /// What the history list shows, without drafts: the app's startup load.
+    Summaries,
+    /// Entries with their drafts: exports.
+    Full,
+}
+
+pub fn load_workspace(conn: &Connection, history_detail: HistoryDetail) -> DbResult<WorkspaceStateDto> {
     let history_limit = clamp_history_limit(get_i64_setting(
         conn,
         KEY_HISTORY_LIMIT,
@@ -242,7 +254,10 @@ pub fn load_workspace(conn: &Connection) -> DbResult<WorkspaceStateDto> {
     }
 
     // 5. Load history & session tabs
-    let history = load_history(conn, history_limit)?;
+    let history = match history_detail {
+        HistoryDetail::Summaries => load_history_summaries(conn, history_limit)?,
+        HistoryDetail::Full => load_history(conn, history_limit)?,
+    };
     let tabs = load_session_tabs(conn)?;
 
     let initialized = initialized_flag
@@ -277,7 +292,6 @@ fn write_workspace_in_conn(
     conn.execute("DELETE FROM collections", [])?;
     conn.execute("DELETE FROM environments", [])?;
     conn.execute("DELETE FROM variables", [])?;
-    conn.execute("DELETE FROM history_entries", [])?;
 
     for (idx, col) in state.collections.iter().enumerate() {
         upsert_collection_tree_in_conn(conn, col, idx as i64)?;
@@ -289,7 +303,11 @@ fn write_workspace_in_conn(
 
     replace_variables_in_conn(conn, "global", "", &state.globals)?;
 
+    // History: entries left out go; the rest keep their stored drafts unless
+    // they bring one (the app holds summaries and sends them back so).
     let safe_limit = clamp_history_limit(state.history_limit);
+    let keep: Vec<&str> = state.history.iter().map(|h| h.id.as_str()).collect();
+    retain_history_in_conn(conn, &keep)?;
     for entry in &state.history {
         insert_history_in_conn(conn, entry)?;
     }

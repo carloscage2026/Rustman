@@ -626,7 +626,8 @@ export interface Collection {
   updatedAt: number;
 }
 
-export interface HistoryEntry {
+/** What a history entry says of an exchange, without the request itself. */
+interface HistoryEntryFields {
   id: string;
   timestamp: number;
   protocol?: RequestProtocol;
@@ -638,7 +639,34 @@ export interface HistoryEntry {
   elapsedMs: number;
   sizeBytes: number;
   errorMessage: string | null;
+}
+
+/** A history entry with the request as it was sent. */
+export interface HistoryEntry extends HistoryEntryFields {
+  /** The request's name; `draft.name` when absent. */
+  name?: string;
   draft: RequestDraft;
+}
+
+/**
+ * A history entry as the history list keeps it: its request is read from
+ * storage when the entry is opened (`WorkspaceRepository.getHistoryEntry`).
+ */
+export interface HistorySummary extends HistoryEntryFields {
+  /** The request's name (`draft.name`), for filtering. */
+  name: string;
+}
+
+/** A history entry as storage reads and writes it: with or without its request. */
+export type StoredHistoryEntry = HistoryEntryFields & {
+  name?: string;
+  draft?: RequestDraft;
+};
+
+/** The history list's summary of `entry`. */
+export function toHistorySummary(entry: StoredHistoryEntry): HistorySummary {
+  const { draft, name, ...fields } = entry;
+  return { ...fields, name: name ?? draft?.name ?? "" };
 }
 
 export interface EnvVariable {
@@ -723,7 +751,8 @@ export interface PersistedSessionTab {
 export interface PersistedWorkspaceState {
   initialized: boolean;
   collections: Collection[];
-  history: HistoryEntry[];
+  /** Summaries as SQLite loads them; written back with or without drafts (stored ones are kept). */
+  history: StoredHistoryEntry[];
   environments: Environment[];
   activeEnvId: string | null;
   globals: EnvVariable[];

@@ -40,6 +40,7 @@ import type {
   HistoryEntry,
   KeyValueRow,
   ScriptConfig,
+  StoredHistoryEntry,
 } from "../types/models";
 import {
   cloneAuth,
@@ -1655,11 +1656,11 @@ function cloneEnvironment(env: Environment): Environment {
   };
 }
 
-function cloneHistoryEntry(entry: HistoryEntry): HistoryEntry {
-  return {
-    ...entry,
-    draft: cloneRequestDraft(entry.draft, true),
-  };
+function cloneHistoryEntry(entry: HistoryEntry): HistoryEntry;
+function cloneHistoryEntry(entry: StoredHistoryEntry): StoredHistoryEntry;
+function cloneHistoryEntry(entry: StoredHistoryEntry): StoredHistoryEntry {
+  // The workspace's own entries come as summaries, without their requests.
+  return entry.draft ? { ...entry, draft: cloneRequestDraft(entry.draft, true) } : { ...entry };
 }
 
 function collectFolderRequestsFlat(
@@ -1731,7 +1732,7 @@ export function applyPostmanMigration(
     collections: Collection[];
     environments: Environment[];
     globals: EnvVariable[];
-    history: HistoryEntry[];
+    history: StoredHistoryEntry[];
     activeEnvId: string | null;
   },
   scan: PostmanMigrationScanResult,
@@ -1741,7 +1742,7 @@ export function applyPostmanMigration(
   const nextCollections = current.collections.map(cloneCollection);
   const nextEnvironments = current.environments.map(cloneEnvironment);
   const nextGlobals = current.globals.map(cloneEnvVariable);
-  const nextHistory = current.history.map(cloneHistoryEntry);
+  const nextHistory = current.history.map((h) => cloneHistoryEntry(h));
 
   const report: MigrationReport = {
     collections: { imported: 0, overwritten: 0, renamed: 0, skipped: 0 },
