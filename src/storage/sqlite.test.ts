@@ -389,6 +389,119 @@ describe("SQLite Native Persistent Storage", () => {
     await repo3.close?.();
   });
 
+  test("session saves send only the drafts that changed and restore every tab", async () => {
+    const dbKey = `:memory:session-${createId("db")}`;
+    const sends: boolean[][] = [];
+    const open = async () => {
+      const repo = createSqliteWorkspaceRepository({ dbPath: dbKey });
+      const recording = {
+        ...repo,
+        saveSession: (tabs: Parameters<typeof repo.saveSession>[0], active: string | null) => {
+          sends.push(tabs.map((t) => t.draft !== undefined));
+          return repo.saveSession(tabs, active);
+        },
+      };
+      const ws = createWorkspaceStore(recording, { saveDebounceMs: 10 });
+      await waitFor(() => ws.ready());
+      return ws;
+    };
+
+    const ws1 = await open();
+    ws1.setActiveUrl("https://session.test/one");
+    ws1.newTab();
+    ws1.setActiveUrl("https://session.test/two");
+    await ws1.flushPersistence();
+    expect(sends[sends.length - 1]).toEqual([true, true]);
+
+    // A sub-tab switch changes no draft.
+    ws1.setActiveRequestSubTab("headers");
+    await ws1.flushPersistence();
+    expect(sends[sends.length - 1]).toEqual([false, false]);
+
+    // An edit sends only the edited tab's draft.
+    ws1.setActiveUrl("https://session.test/two-edited");
+    await ws1.flushPersistence();
+    expect(sends[sends.length - 1]).toEqual([false, true]);
+
+    // After a restart the restored drafts count as stored.
+    const ws2 = await open();
+    expect(ws2.tabs().map((t) => t.draft.url)).toEqual(["https://session.test/one", "https://session.test/two-edited"]);
+    expect(ws2.activeTab().activeRequestTab).toBe("headers");
+    ws2.setActiveRequestSubTab("params");
+    await ws2.flushPersistence();
+    expect(sends[sends.length - 1]).toEqual([false, false]);
+    const ws3 = await open();
+    expect(ws3.tabs().map((t) => t.draft.url)).toEqual(["https://session.test/one", "https://session.test/two-edited"]);
+    expect(ws3.activeTab().activeRequestTab).toBe("params");
+  });
+
+  test("keeps large request bodies out of memory and reads them back to open, duplicate, rename, export and migrate", async () => {
+    const dbKey = `:memory:big-${createId("db")}`;
+    const big = `{"items":"${"z".repeat(70_000)}"}`;
+    const reopen = async (expectCollection: string) => {
+      const ws = createWorkspaceStore(createSqliteWorkspaceRepository({ dbPath: dbKey }), { saveDebounceMs: 10 });
+      await waitFor(() => ws.ready() && ws.collections().some((c) => c.id === expectCollection));
+      return ws;
+    };
+
+    const ws1 = createWorkspaceStore(createSqliteWorkspaceRepository({ dbPath: dbKey }), { saveDebounceMs: 10 });
+    await waitFor(() => ws1.ready());
+    const col = ws1.createCollection("Big Bodies");
+    const saved = ws1.addRequestToCollection(
+      col.id,
+      null,
+      createBlankRequestDraft({ name: "Upload", method: "POST", url: "https://big.test/upload", body: { ...createDefaultBody(), mode: "raw", raw: big } }),
+    )!;
+    // Written in full, kept in memory without the body.
+    expect(saved.draft.body.raw).toBe("");
+    expect(saved.draft.body.rawOmitted).toEqual({ length: big.length, requestId: saved.id });
+    await ws1.flushPersistence();
+
+    // After a restart the load leaves the body out; opening reads it back.
+    const ws2 = await reopen(col.id);
+    const loaded = ws2.collections().find((c) => c.id === col.id)!.requests[0];
+    expect(loaded.draft.body.raw).toBe("");
+    expect(loaded.draft.body.rawOmitted?.length).toBe(big.length);
+    expect(loaded.draft.body.mode).toBe("raw");
+    await ws2.openCollectionRequest(col.id, null, loaded);
+    expect(ws2.activeTab().draft.body.raw).toBe(big);
+    expect(ws2.activeTab().draft.body.rawOmitted).toBeUndefined();
+
+    // Duplicate and rename write the stored body back, not an empty one.
+    ws2.duplicateCollectionRequest(col.id, loaded.id);
+    ws2.renameCollectionRequest(col.id, loaded.id, "Upload v2");
+    await ws2.flushPersistence();
+    const copy = ws2.collections().find((c) => c.id === col.id)!.requests.find((r) => r.id !== loaded.id)!;
+    expect(copy.draft.body.rawOmitted?.requestId).toBe(copy.id);
+    expect((await ws2.completeDraft(copy.draft)).body.raw).toBe(big);
+    const exported = await ws2.exportCollectionAsPostman(col.id);
+    expect(exported!.includes("z".repeat(70_000))).toBe(true);
+
+    // A Postman migration rewrites the whole workspace and keeps the bodies too.
+    const migration = applyPostmanMigration(
+      {
+        collections: ws2.collections(),
+        environments: ws2.environments(),
+        globals: ws2.globals(),
+        history: ws2.history(),
+        activeEnvId: ws2.activeEnvId(),
+      },
+      { sourceLabels: ["test"], collections: [], environments: [], globals: [], history: [], warnings: [] },
+      { collectionScanIds: [], environmentScanIds: [], includeGlobals: false, includeHistory: false },
+      { conflictStrategy: "skip", preserveFolderHierarchy: true, activateFirstImportedEnv: false },
+    );
+    ws2.applyMigrationResult(migration);
+    await ws2.flushPersistence();
+
+    const ws3 = await reopen(col.id);
+    const requests = ws3.collections().find((c) => c.id === col.id)!.requests;
+    expect(requests.map((r) => r.name).sort()).toEqual(["Upload Copy", "Upload v2"]);
+    for (const r of requests) {
+      expect(r.draft.body.raw).toBe("");
+      expect((await ws3.completeDraft(r.draft)).body.raw).toBe(big);
+    }
+  });
+
   test("persists sidebarExpandedIds (default collapsed) across restarts and prunes deleted collections/folders", async () => {
     const dbKey = `:memory:sidebar-expand-${createId("db")}`;
     const repo1 = createSqliteWorkspaceRepository({ dbPath: dbKey });

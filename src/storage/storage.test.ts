@@ -1,13 +1,11 @@
 import { describe, expect, test } from "nsh/test";
 import {
   WORKSPACE_STORAGE_KEY,
-  createWorkspaceStore,
-} from "../state/workspace";
+  createWorkspaceStore, boundConsoleBodies } from "../state/workspace";
 import type {
   Collection,
   HistoryEntry,
-  PersistedWorkspaceSnapshot,
-} from "../types/models";
+  PersistedWorkspaceSnapshot, ConsoleEntry } from "../types/models";
 import {
   createBlankRequestDraft,
   createDefaultAuth,
@@ -1134,9 +1132,9 @@ describe("WorkspaceStore", () => {
     expect(ws.activeVariables()).toEqual({});
 
     // Postman import & export via store
-    const exported = ws.exportCollectionAsPostman(ws.collections()[0].id);
+    const exported = await ws.exportCollectionAsPostman(ws.collections()[0].id);
     expect(exported).not.toBeNull();
-    expect(ws.exportCollectionAsPostman("missing")).toBeNull();
+    expect(await ws.exportCollectionAsPostman("missing")).toBeNull();
 
     const imported = ws.importPostmanJson(exported!);
     expect(imported.ok).toBe(true);
@@ -1423,5 +1421,39 @@ describe("WorkspaceStore", () => {
       ["sid", "abc123", true],
       ["debug", "1", false],
     ]);
+  });
+});
+
+describe("console memory budget", () => {
+  test("drops the body previews of the oldest network entries first and keeps the rest of each entry", () => {
+    const entry = (id: string, body: string): ConsoleEntry => ({
+      kind: "network",
+      id,
+      timestamp: 0,
+      origin: "request",
+      method: "GET",
+      url: `https://api.test/${id}`,
+      status: 200,
+      statusText: "OK",
+      elapsedMs: 1,
+      sizeBytes: body.length,
+      requestHeaders: [],
+      requestBody: "",
+      responseHeaders: [],
+      responseBody: body,
+    });
+    const log: ConsoleEntry = { kind: "log", id: "log", timestamp: 0, level: "info", summary: "hi", details: [] };
+    const entries = [entry("a", "x".repeat(60)), log, entry("b", "y".repeat(50)), entry("c", "z".repeat(40))];
+    const bounded = boundConsoleBodies(entries, 100);
+    const net = bounded.filter((e): e is Extract<ConsoleEntry, { kind: "network" }> => e.kind === "network");
+    expect(net.map((e) => [e.id, e.responseBody.length, e.bodiesDropped ?? false])).toEqual([
+      ["a", 0, true],
+      ["b", 50, false],
+      ["c", 40, false],
+    ]);
+    expect(net[0].url).toBe("https://api.test/a");
+    expect(bounded[1]).toBe(log);
+    // Within the budget nothing is copied.
+    expect(boundConsoleBodies(entries, 1000)).toBe(entries);
   });
 });

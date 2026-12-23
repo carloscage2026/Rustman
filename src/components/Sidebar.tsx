@@ -399,20 +399,22 @@ export function Sidebar() {
       } else if (action === "scripts") {
         ws.openScopeInspector({ kind: "collection", collectionId: col.id });
       } else if (action === "export") {
-        const json = ws.exportCollectionAsPostman(col.id);
-        if (!json) {
-          ws.showToast(
-            t("sidebar.collectionCouldNotBeExported"),
-            "error",
-          );
-          return;
-        }
-        ws.openExportModal({
-          title: t("sidebar.exportNamePostmanV21", { name: col.name }),
-          format: "postman",
-          content: json,
-          suggestedFilename: `${sanitizeSlug(col.name)}.postman_collection.json`,
-        });
+        // Large bodies are read from storage first, so the export is async.
+        void ws.exportCollectionAsPostman(col.id).then(
+          (json) => {
+            if (!json) {
+              ws.showToast(t("sidebar.collectionCouldNotBeExported"), "error");
+              return;
+            }
+            ws.openExportModal({
+              title: t("sidebar.exportNamePostmanV21", { name: col.name }),
+              format: "postman",
+              content: json,
+              suggestedFilename: `${sanitizeSlug(col.name)}.postman_collection.json`,
+            });
+          },
+          (err: unknown) => ws.showToast(err instanceof Error ? err.message : String(err), "error"),
+        );
       } else if (action === "run") {
         testing.openRunner({ collectionId: col.id, folderId: null });
       } else if (action === "loadtest") {

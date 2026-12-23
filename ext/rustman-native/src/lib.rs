@@ -8,6 +8,8 @@ mod db;
 mod error;
 mod http;
 mod load;
+#[cfg(target_os = "macos")]
+mod macos13;
 mod repo;
 mod report;
 mod schema;
@@ -52,12 +54,24 @@ impl SqliteStore {
     }
 
     /// Loads the normalized workspace state (collections, envs, globals, session tabs, settings)
-    /// with history summaries: entries without their drafts (`get_history_entry` reads one).
+    /// as the app keeps it: history entries without their drafts (`get_history_entry` reads one),
+    /// and requests without raw bodies over 64 KB (`get_request_raw_body` reads one).
     pub async fn load_workspace(db_path: String) -> Result<String, String> {
         run_db(move |reg| {
             let conn = reg.get_or_open(&db_path)?;
-            let state = repo::bootstrap::load_workspace(conn, repo::bootstrap::HistoryDetail::Summaries)?;
+            let state = repo::bootstrap::load_workspace(conn, repo::bootstrap::LoadDetail::App)?;
             Ok(serde_json::to_string(&state)?)
+        })
+        .await
+        .map_err(map_err)
+    }
+
+    /// Reads the raw body the workspace load left out of request `request_id`
+    /// (`body.rawOmitted`), as it is stored; `null` when the request or its body is gone.
+    pub async fn get_request_raw_body(db_path: String, request_id: String) -> Result<Option<String>, String> {
+        run_db(move |reg| {
+            let conn = reg.get_or_open(&db_path)?;
+            repo::collections::stored_raw_body(conn, &request_id)
         })
         .await
         .map_err(map_err)
@@ -664,6 +678,10 @@ impl SqliteStore {
 
 #[native_module("rustman/native")]
 fn register(registry: &mut Registry) {
+    // The hosts call this in `main`, before the app's window: on macOS 13 the
+    // display link NSH needs for frames is missing until this adds it.
+    #[cfg(target_os = "macos")]
+    macos13::install_display_link_fallback();
     registry
         .module::<SqliteStore>()
         .module::<body::js::BodyFormat>()
@@ -877,7 +895,7 @@ mod tests {
 
         repo::collections::upsert_collection_tree(&mut conn, &col, 0).unwrap();
 
-        let loaded = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
+        let loaded = repo::bootstrap::load_workspace(&conn, repo::bootstrap::LoadDetail::Full).unwrap();
         assert!(loaded.initialized);
         assert_eq!(loaded.collections.len(), 1);
         let c = &loaded.collections[0];
@@ -893,7 +911,7 @@ mod tests {
 
         // Deleting parent folder cascades nested folders & requests
         repo::collections::delete_folder(&mut conn, "fld_1").unwrap();
-        let after_fld_del = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
+        let after_fld_del = repo::bootstrap::load_workspace(&conn, repo::bootstrap::LoadDetail::Full).unwrap();
         assert!(after_fld_del.collections[0].folders.is_empty());
         assert_eq!(after_fld_del.collections[0].requests.len(), 1);
 
@@ -927,7 +945,7 @@ mod tests {
             repo::history::append_history(&mut conn, &entry, 55).unwrap();
         }
 
-        let loaded = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
+        let loaded = repo::bootstrap::load_workspace(&conn, repo::bootstrap::LoadDetail::Full).unwrap();
         assert_eq!(loaded.history.len(), 55);
         assert_eq!(loaded.history[0].id, "hist_65");
         assert_eq!(loaded.history[54].id, "hist_11");
@@ -935,7 +953,7 @@ mod tests {
         // Lower limit and prune
         let pruned = repo::history::prune_history(&mut conn, 50).unwrap();
         assert_eq!(pruned, 5);
-        let after_prune = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
+        let after_prune = repo::bootstrap::load_workspace(&conn, repo::bootstrap::LoadDetail::Full).unwrap();
         assert_eq!(after_prune.history.len(), 50);
         assert_eq!(after_prune.history[0].id, "hist_65");
     }
@@ -979,7 +997,7 @@ mod tests {
                 dirty: true,
                 active_request_tab: "body".into(),
                 active_response_tab: "raw".into(),
-                draft: sample_draft("Scratch", "POST", "https://api.test/items"),
+                draft: Some(sample_draft("Scratch", "POST", "https://api.test/items")),
             },
             PersistedSessionTabDto {
                 id: "tab_2".into(),
@@ -989,12 +1007,12 @@ mod tests {
                 dirty: false,
                 active_request_tab: "params".into(),
                 active_response_tab: "pretty".into(),
-                draft: sample_draft("Ping", "GET", "https://api.test/ping"),
+                draft: Some(sample_draft("Ping", "GET", "https://api.test/ping")),
             },
         ];
         repo::session::save_session(&mut conn, &tabs, Some("tab_2")).unwrap();
 
-        let state = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
+        let state = repo::bootstrap::load_workspace(&conn, repo::bootstrap::LoadDetail::Full).unwrap();
         assert_eq!(state.tabs.len(), 2);
         assert_eq!(state.active_tab_id.as_deref(), Some("tab_2"));
         assert_eq!(state.tabs[0].active_request_tab, "body");
@@ -1011,7 +1029,7 @@ mod tests {
             repo::maintenance::backup_database(&conn, &backup_path.to_string_lossy()).unwrap();
         assert!(backup_res.size_bytes > 0);
         let backup_conn = db::open_connection(&backup_res.path).unwrap();
-        let backup_state = repo::bootstrap::load_workspace(&backup_conn, repo::bootstrap::HistoryDetail::Full).unwrap();
+        let backup_state = repo::bootstrap::load_workspace(&backup_conn, repo::bootstrap::LoadDetail::Full).unwrap();
         assert_eq!(backup_state.environments.len(), 1);
         assert_eq!(backup_state.tabs.len(), 2);
 
@@ -1031,7 +1049,7 @@ mod tests {
 
         // Delete active env resets activeEnvId
         repo::variables::delete_environment(&mut conn, "env_prod").unwrap();
-        let after_env_del = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
+        let after_env_del = repo::bootstrap::load_workspace(&conn, repo::bootstrap::LoadDetail::Full).unwrap();
         assert!(after_env_del.environments.is_empty());
         assert_eq!(after_env_del.active_env_id, None);
 
@@ -1102,7 +1120,7 @@ mod tests {
             dirty: false,
             active_request_tab: "message".into(),
             active_response_tab: "pretty".into(),
-            draft: ws_draft.clone(),
+            draft: Some(ws_draft.clone()),
         }];
         repo::session::save_session(&mut conn, &tabs, Some("tab_ws")).unwrap();
 
@@ -1122,11 +1140,11 @@ mod tests {
         };
         repo::history::append_history(&mut conn, &hist, 100).unwrap();
 
-        let loaded = repo::bootstrap::load_workspace(&conn, repo::bootstrap::HistoryDetail::Full).unwrap();
+        let loaded = repo::bootstrap::load_workspace(&conn, repo::bootstrap::LoadDetail::Full).unwrap();
         assert_eq!(loaded.collections[0].requests[0].draft["protocol"], "websocket");
         assert_eq!(loaded.collections[0].requests[0].draft["ws"]["messageFormat"], "json");
         assert_eq!(loaded.tabs[0].active_request_tab, "message");
-        assert_eq!(loaded.tabs[0].draft["protocol"], "websocket");
+        assert_eq!(loaded.tabs[0].draft.as_ref().unwrap()["protocol"], "websocket");
         assert_eq!(loaded.history[0].method, "WS");
         assert_eq!(loaded.history[0].status, Some(101));
     }
@@ -1150,7 +1168,7 @@ mod tests {
 
     #[test]
     fn history_loads_as_summaries_and_one_entry_reads_in_full() {
-        use repo::bootstrap::HistoryDetail;
+        use repo::bootstrap::LoadDetail;
         let mut conn = db::open_connection(":memory:test-hist-summaries").unwrap();
         for i in 1..=3 {
             repo::history::append_history(&mut conn, &history_entry(i, &format!("Req {i}")), 100).unwrap();
@@ -1158,7 +1176,7 @@ mod tests {
         conn.execute("UPDATE history_entries SET draft_json = 'not json' WHERE id = 'hist_1'", [])
             .unwrap();
 
-        let state = repo::bootstrap::load_workspace(&conn, HistoryDetail::Summaries).unwrap();
+        let state = repo::bootstrap::load_workspace(&conn, LoadDetail::App).unwrap();
         assert_eq!(state.history.len(), 3);
         assert!(state.history.iter().all(|h| h.draft.is_none()));
         assert_eq!(state.history[0].id, "hist_3");
@@ -1178,7 +1196,7 @@ mod tests {
         assert!(repo::history::get_history_entry(&conn, "hist_404").unwrap().is_none());
 
         // Exports keep the drafts.
-        let full_state = repo::bootstrap::load_workspace(&conn, HistoryDetail::Full).unwrap();
+        let full_state = repo::bootstrap::load_workspace(&conn, LoadDetail::Full).unwrap();
         assert!(full_state.history.iter().all(|h| h.draft.is_some()));
         let export_path = std::env::temp_dir()
             .join(format!("rustman-history-export-{}.json", std::process::id()));
@@ -1195,7 +1213,7 @@ mod tests {
 
     #[test]
     fn replacing_the_workspace_keeps_the_drafts_of_history_summaries() {
-        use repo::bootstrap::HistoryDetail;
+        use repo::bootstrap::LoadDetail;
         let mut conn = db::open_connection(":memory:test-hist-replace").unwrap();
         for i in 1..=3 {
             repo::history::append_history(&mut conn, &history_entry(i, &format!("Req {i}")), 100).unwrap();
@@ -1204,7 +1222,7 @@ mod tests {
         // What the app sends back: summaries as it loaded them (one changed,
         // one left out), an imported entry with its draft, and a summary of an
         // entry the database does not have.
-        let mut state = repo::bootstrap::load_workspace(&conn, HistoryDetail::Summaries).unwrap();
+        let mut state = repo::bootstrap::load_workspace(&conn, LoadDetail::App).unwrap();
         let mut kept = state.history[0].clone();
         assert_eq!(kept.id, "hist_3");
         kept.status = Some(500);
@@ -1214,7 +1232,7 @@ mod tests {
         state.history = vec![history_entry(9, "Imported"), kept, state.history[1].clone(), unknown];
         repo::bootstrap::replace_workspace(&mut conn, &state).unwrap();
 
-        let after = repo::bootstrap::load_workspace(&conn, HistoryDetail::Full).unwrap();
+        let after = repo::bootstrap::load_workspace(&conn, LoadDetail::Full).unwrap();
         let ids: Vec<&str> = after.history.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(ids, ["hist_9", "hist_7", "hist_3", "hist_2"]);
         let by_id = |id: &str| after.history.iter().find(|h| h.id == id).unwrap().clone();
@@ -1226,5 +1244,157 @@ mod tests {
         assert_eq!(lost["name"], "Lost");
         assert_eq!(lost["method"], "POST");
         assert_eq!(lost["url"], "https://example.com/7");
+    }
+    fn raw_request(id: &str, name: &str, raw: &str) -> CollectionRequestItemDto {
+        let mut draft = sample_draft(name, "POST", &format!("https://api.test/{id}"));
+        draft["body"]["mode"] = serde_json::json!("raw");
+        draft["body"]["raw"] = serde_json::json!(raw);
+        CollectionRequestItemDto { id: id.into(), name: name.into(), draft, updated_at: 1 }
+    }
+
+    fn collection_with(id: &str, requests: Vec<CollectionRequestItemDto>) -> CollectionDto {
+        CollectionDto {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            folders: vec![],
+            requests,
+            scripts: None,
+            variables: None,
+            auth: None,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    fn requests_of(state: &WorkspaceStateDto, col: &str) -> Vec<CollectionRequestItemDto> {
+        state.collections.iter().find(|c| c.id == col).unwrap().requests.clone()
+    }
+
+    #[test]
+    fn the_app_load_leaves_large_raw_bodies_out_and_reads_them_on_demand() {
+        use repo::bootstrap::{LARGE_REQUEST_BODY_CHARS, LoadDetail};
+        let mut conn = db::open_connection(":memory:test-omit-load").unwrap();
+        let big = "x".repeat(LARGE_REQUEST_BODY_CHARS as usize + 1);
+        let col = collection_with("col_big", vec![raw_request("req_big", "Big", &big), raw_request("req_small", "Small", "{}")]);
+        repo::collections::upsert_collection_tree(&mut conn, &col, 0).unwrap();
+        // A row whose draft is not JSON loads as before.
+        conn.execute(
+            "INSERT INTO requests (id, collection_id, folder_id, name, method, url, draft_json, sort_order, updated_at)
+             VALUES ('req_broken', 'col_big', NULL, 'Broken', 'GET', '', ?1, 9, 1)",
+            [format!("not json {big}")],
+        )
+        .unwrap();
+
+        let app = repo::bootstrap::load_workspace(&conn, LoadDetail::App).unwrap();
+        let reqs = requests_of(&app, "col_big");
+        let big_req = reqs.iter().find(|r| r.id == "req_big").unwrap();
+        assert_eq!(big_req.draft["body"]["raw"], "");
+        assert_eq!(big_req.draft["body"]["rawOmitted"]["requestId"], "req_big");
+        assert_eq!(big_req.draft["body"]["rawOmitted"]["length"], big.len());
+        assert_eq!(big_req.draft["body"]["mode"], "raw");
+        let small = reqs.iter().find(|r| r.id == "req_small").unwrap();
+        assert_eq!(small.draft["body"]["raw"], "{}");
+        assert!(small.draft["body"].get("rawOmitted").is_none());
+        assert_eq!(reqs.iter().find(|r| r.id == "req_broken").unwrap().draft, serde_json::json!({}));
+
+        let full = repo::bootstrap::load_workspace(&conn, LoadDetail::Full).unwrap();
+        let full_big = requests_of(&full, "col_big").into_iter().find(|r| r.id == "req_big").unwrap();
+        assert_eq!(full_big.draft["body"]["raw"].as_str().unwrap().len(), big.len());
+
+        assert_eq!(repo::collections::stored_raw_body(&conn, "req_big").unwrap().unwrap().len(), big.len());
+        assert_eq!(repo::collections::stored_raw_body(&conn, "req_small").unwrap().as_deref(), Some("{}"));
+        assert!(repo::collections::stored_raw_body(&conn, "req_broken").unwrap().is_none());
+        assert!(repo::collections::stored_raw_body(&conn, "req_404").unwrap().is_none());
+    }
+
+    #[test]
+    fn writes_of_drafts_loaded_without_their_body_keep_the_stored_body() {
+        use repo::bootstrap::{LARGE_REQUEST_BODY_CHARS, LoadDetail};
+        let mut conn = db::open_connection(":memory:test-omit-write").unwrap();
+        let big = "y".repeat(LARGE_REQUEST_BODY_CHARS as usize + 10);
+        repo::collections::upsert_collection_tree(&mut conn, &collection_with("col_a", vec![raw_request("req_big", "Big", &big)]), 0).unwrap();
+        repo::collections::upsert_collection_tree(&mut conn, &collection_with("col_b", vec![]), 1).unwrap();
+        let body_of = |conn: &rusqlite::Connection, id: &str| repo::collections::stored_raw_body(conn, id).unwrap();
+
+        let loaded = repo::bootstrap::load_workspace(&conn, LoadDetail::App).unwrap();
+        let omitted = requests_of(&loaded, "col_a").remove(0);
+
+        // Rename (same id), then move to another collection.
+        let mut renamed = omitted.clone();
+        renamed.name = "Renamed".into();
+        renamed.draft["name"] = serde_json::json!("Renamed");
+        repo::collections::upsert_request(&mut conn, "col_a", None, &renamed, 0).unwrap();
+        assert_eq!(body_of(&conn, "req_big").unwrap().len(), big.len());
+        repo::collections::upsert_request(&mut conn, "col_b", None, &renamed, 0).unwrap();
+        assert_eq!(body_of(&conn, "req_big").unwrap().len(), big.len());
+        let stored: String = conn.query_row("SELECT draft_json FROM requests WHERE id = 'req_big'", [], |r| r.get(0)).unwrap();
+        assert!(!stored.contains("rawOmitted"));
+        assert!(stored.contains("Renamed"));
+
+        // A duplicate (new id) takes the original's body.
+        let mut copy = omitted.clone();
+        copy.id = "req_copy".into();
+        repo::collections::upsert_request(&mut conn, "col_b", None, &copy, 1).unwrap();
+        assert_eq!(body_of(&conn, "req_copy").unwrap().len(), big.len());
+
+        // Whole-tree and whole-workspace rewrites keep the bodies too.
+        let loaded = repo::bootstrap::load_workspace(&conn, LoadDetail::App).unwrap();
+        let col_b = loaded.collections.iter().find(|c| c.id == "col_b").unwrap().clone();
+        repo::collections::upsert_collection_tree(&mut conn, &col_b, 1).unwrap();
+        assert_eq!(body_of(&conn, "req_big").unwrap().len(), big.len());
+        assert_eq!(body_of(&conn, "req_copy").unwrap().len(), big.len());
+        let loaded = repo::bootstrap::load_workspace(&conn, LoadDetail::App).unwrap();
+        repo::bootstrap::replace_workspace(&mut conn, &loaded).unwrap();
+        assert_eq!(body_of(&conn, "req_big").unwrap().len(), big.len());
+        assert_eq!(body_of(&conn, "req_copy").unwrap().len(), big.len());
+
+        // A draft whose body's request is gone is not stored with an empty body.
+        let mut orphan = omitted.clone();
+        orphan.id = "req_orphan".into();
+        orphan.draft["body"]["rawOmitted"]["requestId"] = serde_json::json!("req_gone");
+        assert!(repo::collections::upsert_request(&mut conn, "col_b", None, &orphan, 2).is_err());
+        assert!(body_of(&conn, "req_orphan").is_none());
+    }
+    #[test]
+    fn session_saves_keep_the_drafts_of_tabs_sent_without_one() {
+        let mut conn = db::open_connection(":memory:test-session-upsert").unwrap();
+        let tab = |id: &str, draft: Option<serde_json::Value>, sub: &str| PersistedSessionTabDto {
+            id: id.into(),
+            collection_id: None,
+            folder_id: None,
+            saved_request_id: None,
+            dirty: false,
+            active_request_tab: sub.into(),
+            active_response_tab: "pretty".into(),
+            draft,
+        };
+        let big = "b".repeat(100_000);
+        let mut heavy = sample_draft("Heavy", "POST", "https://api.test/heavy");
+        heavy["body"]["raw"] = serde_json::json!(big);
+        repo::session::save_session(
+            &mut conn,
+            &[tab("t1", Some(heavy), "params"), tab("t2", Some(sample_draft("Light", "GET", "https://api.test/light")), "params")],
+            Some("t1"),
+        )
+        .unwrap();
+
+        // A sub-tab switch: t1's draft did not change and is not sent; t2 was closed.
+        repo::session::save_session(&mut conn, &[tab("t1", None, "headers")], Some("t1")).unwrap();
+        let tabs = repo::session::load_session_tabs(&conn).unwrap();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].active_request_tab, "headers");
+        assert_eq!(tabs[0].draft.as_ref().unwrap()["body"]["raw"].as_str().unwrap().len(), big.len());
+
+        // A changed draft is written; a tab that was never stored needs one.
+        repo::session::save_session(
+            &mut conn,
+            &[tab("t1", Some(sample_draft("Edited", "GET", "https://api.test/e")), "params")],
+            Some("t1"),
+        )
+        .unwrap();
+        assert_eq!(repo::session::load_session_tabs(&conn).unwrap()[0].draft.as_ref().unwrap()["name"], "Edited");
+        assert!(repo::session::save_session(&mut conn, &[tab("t1", None, "params"), tab("t9", None, "params")], None).is_err());
+        assert_eq!(repo::session::load_session_tabs(&conn).unwrap()[0].draft.as_ref().unwrap()["name"], "Edited");
     }
 }

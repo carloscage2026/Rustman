@@ -253,6 +253,20 @@ export async function executeHttpRequest(
   draft: RequestDraft,
   options?: ExecuteHttpOptions,
 ): Promise<ExecuteHttpResult> {
+  // A saved request's large body is read from storage before it is sent
+  // (`WorkspaceStore.completeDraft`); never send it empty.
+  if (draft.body.rawOmitted) {
+    return {
+      ok: false,
+      resolvedUrl: "",
+      error: {
+        kind: "unknown",
+        message: "The request body is not loaded.",
+        elapsedMs: 0,
+        timestamp: Date.now(),
+      },
+    };
+  }
   const variables = options?.variables ?? {};
   const resolved = interpolateDraft(draft, variables);
 

@@ -128,6 +128,29 @@ type PlanRequest = {
 };
 
 describe("load test compile", () => {
+  test("a request whose large body was left out of memory is compiled with the body read back", async () => {
+    const big = "y".repeat(70_000);
+    const col = shop();
+    const login = col.requests[0];
+    login.draft = { ...login.draft, body: { ...login.draft.body, raw: "", rawOmitted: { length: big.length, requestId: "login" } } };
+    const ctx: CompileContext = {
+      ...context([col]),
+      completeDraft: async (draft) => ({ ...draft, body: { ...draft.body, raw: big, rawOmitted: undefined } }),
+    };
+    const out = await compileLoadTest(config({}), ctx);
+    expect((out.plan.steps as PlanRequest[])[0].body).toBe(big);
+    expect(login.draft.body.raw).toBe("");
+
+    let error: unknown = null;
+    try {
+      await compileLoadTest(config({}), context([col]));
+    } catch (err) {
+      error = err;
+    }
+    expect(error instanceof LoadCompileError).toBe(true);
+    expect(String((error as Error).message)).toContain("could not be read");
+  });
+
   test("a collection's requests: static values baked in, run-time names and engine variables kept", async () => {
     const out = await compileLoadTest(config({}), context([shop()]));
     const steps = out.plan.steps as PlanRequest[];

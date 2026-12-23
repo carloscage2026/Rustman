@@ -72,6 +72,7 @@ import type {
   KeyValueRow,
   MainView,
   PersistedSessionTab,
+  SessionTabUpdate,
   PersistedWorkspaceState,
   PromptModalData,
   RequestDraft,
@@ -101,14 +102,42 @@ import {
   ensureAuth,
   ensureScripts,
   ensureWebSocketConfig,
+  isBodyOmitted,
   isWebSocketDraft,
+  omitLargeBody,
   toHistorySummary,
+  withRawBody,
 } from "../types/models";
 
 export const WORKSPACE_STORAGE_KEY = "workspace";
 export const WORKSPACE_SNAPSHOT_VERSION = 2;
 export const MAX_HISTORY_ENTRIES = DEFAULT_HISTORY_LIMIT;
 export const MAX_CONSOLE_ENTRIES = 500;
+/**
+ * Request and response body previews the console keeps in all, newest
+ * entries first; older entries keep everything else. Without it 500 entries
+ * of 64K-char previews could hold ~64 MB (twice that for CJK text).
+ */
+export const MAX_CONSOLE_BODY_CHARS_TOTAL = 2_000_000;
+
+/** `entries` with the body previews of the oldest network entries dropped beyond the budget. */
+export function boundConsoleBodies(entries: ConsoleEntry[], budget = MAX_CONSOLE_BODY_CHARS_TOTAL): ConsoleEntry[] {
+  let kept = 0;
+  let out: ConsoleEntry[] | null = null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.kind !== "network") continue;
+    const chars = e.requestBody.length + e.responseBody.length;
+    if (chars === 0) continue;
+    if (kept + chars <= budget) {
+      kept += chars;
+      continue;
+    }
+    out ??= entries.slice();
+    out[i] = { ...e, requestBody: "", responseBody: "", bodiesDropped: true };
+  }
+  return out ?? entries;
+}
 export const MAX_WS_MESSAGES = 1000;
 export const UI_LAYOUT_STORAGE_KEY = "ui-layout";
 export const DEFAULT_SIDEBAR_WIDTH = 260;
@@ -158,22 +187,18 @@ function findFirstRequestInFolders(
 
 function createInitialTabFromCollections(collections: Collection[]): RequestTab {
   for (const col of collections) {
-    if (col.requests.length > 0) {
-      const first = col.requests[0];
-      return createRequestTab(cloneRequestDraft(first.draft), {
-        collectionId: col.id,
-        folderId: null,
-        savedRequestId: first.id,
-      });
-    }
-    const nested = findFirstRequestInFolders(col.folders);
-    if (nested) {
-      return createRequestTab(cloneRequestDraft(nested.item.draft), {
-        collectionId: col.id,
-        folderId: nested.folderId,
-        savedRequestId: nested.item.id,
-      });
-    }
+    const first: { item: CollectionRequestItem; folderId: string | null } | null =
+      col.requests.length > 0
+        ? { item: col.requests[0], folderId: null }
+        : findFirstRequestInFolders(col.folders);
+    if (!first) continue;
+    // A request whose body the load left out opens on demand, not here.
+    if (isBodyOmitted(first.item.draft)) break;
+    return createRequestTab(cloneRequestDraft(first.item.draft), {
+      collectionId: col.id,
+      folderId: first.folderId,
+      savedRequestId: first.item.id,
+    });
   }
   return createRequestTab({
     name: "Untitled Request",
@@ -444,6 +469,8 @@ function duplicateRequestInList(
   if (idx < 0) return { list, duplicated: null };
   const orig = list[idx];
   const copyName = `${orig.name} Copy`;
+  // A body left out of memory stays the original's until the copy is stored
+  // (`duplicateCollectionRequest`).
   const copyDraft = { ...cloneRequestDraft(orig.draft, true), name: copyName };
   const copyItem: CollectionRequestItem = {
     id: createId("req"),
@@ -918,9 +945,9 @@ export function createWorkspaceStore(
   function appendConsoleEntry(entry: ConsoleEntry): void {
     consoleEntries.update((prev) => {
       const next = [...prev, entry];
-      return next.length > MAX_CONSOLE_ENTRIES
-        ? next.slice(next.length - MAX_CONSOLE_ENTRIES)
-        : next;
+      return boundConsoleBodies(
+        next.length > MAX_CONSOLE_ENTRIES ? next.slice(next.length - MAX_CONSOLE_ENTRIES) : next,
+      );
     });
     if (!consoleOpen()) {
       const isErr =
@@ -995,11 +1022,45 @@ export function createWorkspaceStore(
     void trackPersist(task());
   }
 
+  /**
+   * The draft object each tab was last stored with. Drafts are replaced on
+   * every edit, never changed in place, so a tab whose draft is the same
+   * object is saved without it (storage keeps its draft): a tab switch does
+   * not rewrite every tab's request.
+   */
+  let storedSessionDrafts = new Map<string, RequestDraft>();
+
   function persistSessionNow(): Promise<void> {
     sessionDirty = false;
-    const sanitizedTabs = tabs().map(sanitizeSessionTabForPersist);
+    const current = tabs();
+    const sent = new Map(current.map((tab) => [tab.id, tab.draft] as const));
+    const updates: SessionTabUpdate[] = current.map((tab) => {
+      const meta = {
+        id: tab.id,
+        collectionId: tab.collectionId,
+        folderId: tab.folderId,
+        savedRequestId: tab.savedRequestId,
+        dirty: tab.dirty,
+        activeRequestTab: tab.activeRequestTab,
+        activeResponseTab: tab.activeResponseTab,
+      };
+      return storedSessionDrafts.get(tab.id) === tab.draft
+        ? meta
+        : { ...meta, draft: cloneRequestDraft(tab.draft, true) };
+    });
     const currentActiveTab = activeTabId();
-    return trackPersist(repo.saveSession(sanitizedTabs, currentActiveTab));
+    return trackPersist(
+      repo.saveSession(updates, currentActiveTab).then(
+        () => {
+          storedSessionDrafts = sent;
+        },
+        (err: unknown) => {
+          // The next save sends every draft again.
+          storedSessionDrafts = new Map();
+          throw err;
+        },
+      ),
+    );
   }
 
   function scheduleSessionSave(): void {
@@ -1093,6 +1154,64 @@ export function createWorkspaceStore(
     }
   }
 
+  /** Large raw bodies stay out of memory only where storage reads them back. */
+  const canOmitBodies = typeof repo.getRequestRawBody === "function";
+
+  /** The draft a saved request keeps in memory (without a large raw body). */
+  function inMemoryDraft(draft: RequestDraft, requestId: string): RequestDraft {
+    return canOmitBodies ? omitLargeBody(draft, requestId) : draft;
+  }
+
+  /** `col` with every raw body the load left out read back (exports). */
+  async function completeCollection(col: Collection): Promise<Collection> {
+    const completeRequests = (requests: CollectionRequestItem[]) =>
+      Promise.all(
+        requests.map(async (r) =>
+          isBodyOmitted(r.draft) ? { ...r, draft: await completeDraft(r.draft) } : r,
+        ),
+      );
+    const completeFolders = (folders: CollectionFolder[]): Promise<CollectionFolder[]> =>
+      Promise.all(
+        folders.map(async (f) => ({
+          ...f,
+          requests: await completeRequests(f.requests),
+          folders: await completeFolders(f.folders),
+        })),
+      );
+    return { ...col, requests: await completeRequests(col.requests), folders: await completeFolders(col.folders) };
+  }
+
+  /** After a copy of a request is stored, its left-out body is read from the copy. */
+  function repointOmittedBody(collectionId: string, requestId: string): void {
+    collections.update((list) =>
+      list.map((c) => {
+        if (c.id !== collectionId) return c;
+        const res = updateRequestInCollection(c, requestId, (item) =>
+          item.draft.body.rawOmitted && item.draft.body.rawOmitted.requestId !== requestId
+            ? {
+                ...item,
+                draft: {
+                  ...item.draft,
+                  body: { ...item.draft.body, rawOmitted: { ...item.draft.body.rawOmitted, requestId } },
+                },
+              }
+            : item,
+        );
+        return res.updated ? res.collection : c;
+      }),
+    );
+  }
+
+  async function completeDraft(draft: RequestDraft): Promise<RequestDraft> {
+    const omitted = draft.body.rawOmitted;
+    if (!omitted) return draft;
+    const raw = repo.getRequestRawBody ? await repo.getRequestRawBody(omitted.requestId) : null;
+    if (raw === null) {
+      throw new Error(`The body of "${draft.name}" could not be read from storage.`);
+    }
+    return withRawBody(draft, raw);
+  }
+
   function prependHistoryEntry(entry: HistoryEntry): void {
     const limit = historyLimit();
     history.update((prev) => [toHistorySummary(entry), ...prev].slice(0, limit));
@@ -1159,6 +1278,8 @@ export function createWorkspaceStore(
                   : restoredTabs[0].id;
               tabs.set(restoredTabs);
               activeTabId.set(restoredActive);
+              // Their drafts are the stored ones: not sent again until edited.
+              storedSessionDrafts = new Map(restoredTabs.map((t) => [t.id, t.draft] as const));
             } else {
               const hydratedTab = createInitialTabFromCollections(sanitizedCols);
               tabs.set([hydratedTab]);
@@ -2320,11 +2441,16 @@ export function createWorkspaceStore(
       const itemName =
         cloned.name.trim() ||
         (isWebSocketDraft(cloned) ? "Untitled WebSocket" : "Untitled Request");
-      const item: CollectionRequestItem = {
+      const stored: CollectionRequestItem = {
         id: createId("req"),
         name: itemName,
         draft: { ...cloned, name: itemName },
         updatedAt: Date.now(),
+      };
+      // Written in full; memory keeps it without a large raw body.
+      const item: CollectionRequestItem = {
+        ...stored,
+        draft: inMemoryDraft(stored.draft, stored.id),
       };
 
       let inserted = false;
@@ -2357,7 +2483,7 @@ export function createWorkspaceStore(
         repo.upsertRequest(
           collectionId,
           folderId,
-          item,
+          stored,
           loc?.sortOrder ?? 0,
         ),
       );
@@ -2435,7 +2561,7 @@ export function createWorkspaceStore(
           const res = updateRequestInCollection(c, targetRequestId, (existing) => ({
             ...existing,
             name: nextName,
-            draft: nextDraft,
+            draft: inMemoryDraft(nextDraft, targetRequestId),
             updatedAt: Date.now(),
           }));
           if (res.updated) {
@@ -2471,11 +2597,13 @@ export function createWorkspaceStore(
         ? findRequestLocationInCollection(updatedCol, targetRequestId)
         : null;
       if (loc) {
+        // Written in full; memory keeps it without a large raw body.
+        const stored = { ...loc.item, draft: nextDraft };
         runPersist(() =>
           repo.upsertRequest(
             targetCollectionId,
             loc.folderId,
-            loc.item,
+            stored,
             loc.sortOrder,
           ),
         );
@@ -2602,29 +2730,55 @@ export function createWorkspaceStore(
           const startIdx = loc.sortOrder;
           runPersist(async () => {
             for (let i = startIdx; i < siblings.length; i++) {
-              await repo.upsertRequest(collectionId, folderId, siblings[i], i);
+              const sibling = siblings[i];
+              if (sibling.id === targetId && isBodyOmitted(sibling.draft)) {
+                // The copy is stored with the original's body; from then on
+                // its own row holds it.
+                await repo.upsertRequest(
+                  collectionId,
+                  folderId,
+                  { ...sibling, draft: await completeDraft(sibling.draft) },
+                  i,
+                );
+                repointOmittedBody(collectionId, targetId);
+                continue;
+              }
+              await repo.upsertRequest(collectionId, folderId, sibling, i);
             }
           });
         }
       }
     },
 
-    openCollectionRequest(
+    async openCollectionRequest(
       collectionId: string,
       folderId: string | null,
       item: CollectionRequestItem,
-    ): void {
-      const existing = tabs().find((t) => t.savedRequestId === item.id);
-      if (existing) {
+    ): Promise<void> {
+      const focusExisting = (): boolean => {
+        const existing = tabs().find((t) => t.savedRequestId === item.id);
+        if (!existing) return false;
         const changed = activeTabId() !== existing.id;
         batch(() => {
           activeTabId.set(existing.id);
           mainView.set(REQUEST_VIEW);
         });
         if (changed) scheduleSessionSave();
-        return;
+        return true;
+      };
+      if (focusExisting()) return;
+      let draft = item.draft;
+      if (isBodyOmitted(draft)) {
+        try {
+          draft = await completeDraft(draft);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : String(err), "error");
+          return;
+        }
+        // Opened meanwhile (a second press while the body was read).
+        if (focusExisting()) return;
       }
-      const next = createRequestTab(cloneRequestDraft(item.draft), {
+      const next = createRequestTab(cloneRequestDraft(draft), {
         collectionId,
         folderId,
         savedRequestId: item.id,
@@ -2664,11 +2818,13 @@ export function createWorkspaceStore(
       }
     },
 
-    exportCollectionAsPostman(collectionId: string): string | null {
+    async exportCollectionAsPostman(collectionId: string): Promise<string | null> {
       const col = collections().find((c) => c.id === collectionId);
       if (!col) return null;
-      return exportPostmanCollectionV21(col);
+      return exportPostmanCollectionV21(await completeCollection(col));
     },
+
+    completeDraft,
 
     importCurlToNewTab(curlCommand: string) {
       try {

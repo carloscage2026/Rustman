@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::error::DbResult;
-use crate::repo::collections::upsert_collection_tree_in_conn;
+use crate::repo::collections::{OmittedBodies, upsert_collection_tree_with_bodies};
 use crate::repo::history::{
     insert_history_in_conn, load_history, load_history_summaries, prune_history_in_conn,
     retain_history_in_conn,
@@ -74,16 +74,24 @@ fn build_folder_tree(
     })
 }
 
-/// How much of each history entry a workspace load reads.
+/// Raw request bodies longer than this many characters are left out of the
+/// app's load (`LoadDetail::App`); the app reads one when it needs it
+/// (`get_request_raw_body`).
+pub const LARGE_REQUEST_BODY_CHARS: i64 = 64 * 1024;
+
+/// How much a workspace load reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HistoryDetail {
-    /// What the history list shows, without drafts: the app's startup load.
-    Summaries,
-    /// Entries with their drafts: exports.
+pub enum LoadDetail {
+    /// What the app keeps in memory: history entries without their drafts,
+    /// and requests without raw bodies over `LARGE_REQUEST_BODY_CHARS`
+    /// (`body.raw` is empty and `body.rawOmitted` says which stored request
+    /// holds it).
+    App,
+    /// Everything: exports.
     Full,
 }
 
-pub fn load_workspace(conn: &Connection, history_detail: HistoryDetail) -> DbResult<WorkspaceStateDto> {
+pub fn load_workspace(conn: &Connection, detail: LoadDetail) -> DbResult<WorkspaceStateDto> {
     let history_limit = clamp_history_limit(get_i64_setting(
         conn,
         KEY_HISTORY_LIMIT,
@@ -140,13 +148,28 @@ pub fn load_workspace(conn: &Connection, history_detail: HistoryDetail) -> DbRes
         folder_map.insert(f.id.clone(), f);
     }
 
-    // 2. Load requests
+    // 2. Load requests. SQLite leaves large raw bodies out, so they never
+    // cross into Rust or JS: only drafts longer than the limit are parsed, and
+    // a CASE evaluates only its chosen branch (no json_extract of invalid JSON).
+    let omit_over = match detail {
+        LoadDetail::App => LARGE_REQUEST_BODY_CHARS,
+        LoadDetail::Full => 0,
+    };
     let mut req_stmt = conn.prepare(
-        "SELECT id, collection_id, folder_id, name, draft_json, updated_at
+        "SELECT id, collection_id, folder_id, name,
+                CASE WHEN ?1 > 0 AND LENGTH(draft_json) > ?1 THEN
+                  CASE WHEN json_valid(draft_json) THEN
+                    CASE WHEN LENGTH(json_extract(draft_json, '$.body.raw')) > ?1 THEN
+                      json_set(draft_json, '$.body.raw', '', '$.body.rawOmitted',
+                        json_object('length', LENGTH(json_extract(draft_json, '$.body.raw')), 'requestId', id))
+                    ELSE draft_json END
+                  ELSE draft_json END
+                ELSE draft_json END,
+                updated_at
          FROM requests
          ORDER BY sort_order ASC, rowid ASC",
     )?;
-    let req_rows = req_stmt.query_map([], |row| {
+    let req_rows = req_stmt.query_map(params![omit_over], |row| {
         let draft_raw: String = row.get(4)?;
         let draft = serde_json::from_str(&draft_raw).unwrap_or_else(|_| serde_json::json!({}));
         Ok((
@@ -254,9 +277,9 @@ pub fn load_workspace(conn: &Connection, history_detail: HistoryDetail) -> DbRes
     }
 
     // 5. Load history & session tabs
-    let history = match history_detail {
-        HistoryDetail::Summaries => load_history_summaries(conn, history_limit)?,
-        HistoryDetail::Full => load_history(conn, history_limit)?,
+    let history = match detail {
+        LoadDetail::App => load_history_summaries(conn, history_limit)?,
+        LoadDetail::Full => load_history(conn, history_limit)?,
     };
     let tabs = load_session_tabs(conn)?;
 
@@ -287,6 +310,9 @@ fn write_workspace_in_conn(
     state: &WorkspaceStateDto,
     include_session: bool,
 ) -> DbResult<()> {
+    // Bodies the app loaded without go back with their requests: read them
+    // before the rows are deleted.
+    let bodies = OmittedBodies::read_for(conn, &state.collections.iter().collect::<Vec<_>>())?;
     conn.execute("DELETE FROM requests", [])?;
     conn.execute("DELETE FROM folders", [])?;
     conn.execute("DELETE FROM collections", [])?;
@@ -294,7 +320,7 @@ fn write_workspace_in_conn(
     conn.execute("DELETE FROM variables", [])?;
 
     for (idx, col) in state.collections.iter().enumerate() {
-        upsert_collection_tree_in_conn(conn, col, idx as i64)?;
+        upsert_collection_tree_with_bodies(conn, col, idx as i64, &bodies)?;
     }
 
     for (idx, env) in state.environments.iter().enumerate() {

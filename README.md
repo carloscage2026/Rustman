@@ -219,6 +219,6 @@ and `platforms`: `all`, or `windows` to leave the macOS builds out.
 ## Platform Notes
 
 - Upgrading to schema v2 (collection and folder auth) first copies the database to `~/.rustman/backups/rustman-v1-before-v2-<time>.db`.
-- On macOS 13, NSH 0.8.1 aborts when a view needs display frames (it calls a macOS 14 API). Wheel or trackpad scrolling in a pane whose content overflows (for example the request Auth tab with OAuth 2.0 fields in a short window) is one such case, so the load test editor and dashboard use tabs instead of scrolling.
+- On macOS 13, NSH 0.8.1's macOS host makes its display link with `-[NSView displayLinkWithTarget:selector:]`, a macOS 14 API, so it used to abort whenever the app needed display frames (a long list filling in, a large response, wheel scrolling, edits). The app's Rust crate now adds that method on macOS 13 at startup (`ext/rustman-native/src/macos13.rs`): a stand-in display link driven by a run-loop timer that stops while nothing needs frames. macOS 14 and later use their own.
 - Persisted workspace data and exported files are stored in `~/.rustman` (`dataDir: "${homeDir}/.rustman"` in `nsh.json`).
 - All UI components are engineered to run cleanly on both macOS 14+ and macOS 13.7.x Ventura (`nsh 0.8.1`'s `nsh-macos-host`) by avoiding display-link animations, `NSView` teardown on interactive toggles, and rubber-band scroll bounce (`bounces={false}`).

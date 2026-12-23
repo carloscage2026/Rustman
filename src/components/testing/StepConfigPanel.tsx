@@ -58,14 +58,19 @@ export function StepConfigPanel(props: {
   }
 
   function setMode(mode: "ref" | "copy"): void {
+    if (mode === "copy") {
+      const loc = location();
+      if (!loc) return;
+      // A copy keeps its own body: read one the workspace load left out.
+      void ws.completeDraft(loc.loc.item.draft).then(
+        (draft) =>
+          updateRequest((s) => (s.mode === "copy" ? s : { ...s, mode: "copy", draft: cloneRequestDraft(draft) })),
+        (err: unknown) => ws.showToast(err instanceof Error ? err.message : String(err), "error"),
+      );
+      return;
+    }
     updateRequest((s) => {
-      if (mode === s.mode) return s;
-      if (mode === "copy") {
-        const loc = location();
-        if (!loc) return s;
-        return { ...s, mode: "copy", draft: cloneRequestDraft(loc.loc.item.draft) };
-      }
-      if (!location()) return s;
+      if (mode === s.mode || !location()) return s;
       const { draft: _draft, ...rest } = s;
       return { ...rest, mode: "ref" };
     });

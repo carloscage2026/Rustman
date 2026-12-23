@@ -50,3 +50,10 @@ libc = "0.2"
 jsonschema = { version = "0.67", default-features = false }
 regex = "1"
 serde_json_path = "0.7"
+
+# macOS 13 has no -[NSView displayLinkWithTarget:selector:] (src/macos13.rs).
+# The versions NSH's macOS platform links.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSObjCRuntime", "NSObject", "NSRunLoop", "NSString", "NSTimer", "NSDate"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CABase", "CAFrameRateRange", "objc2-core-foundation"] }

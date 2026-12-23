@@ -71,7 +71,9 @@ impl LoadTest {
         let mut map = runs();
         match map.get(&run_id) {
             Some(r) if r.is_finished() => {
-                map.remove(&run_id);
+                if let Some(run) = map.remove(&run_id) {
+                    run.release();
+                }
                 true
             }
             _ => false,

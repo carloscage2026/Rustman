@@ -227,6 +227,38 @@ export interface BodyConfig {
   raw: string;
   urlencoded: KeyValueRow[];
   formdata: FormDataRow[];
+  /**
+   * Set on saved requests loaded without their raw body (over
+   * `LARGE_REQUEST_BODY_CHARS`): `raw` is empty, and the stored request
+   * `requestId` holds the body. Writes put that body back (storage does), and
+   * whatever sends, runs or exports the request reads it first
+   * (`WorkspaceStore.loadRequestDraft`); sending refuses a draft that still
+   * has this.
+   */
+  rawOmitted?: { length: number; requestId: string };
+}
+
+/** Raw bodies of saved requests longer than this are read when needed, not kept in memory. */
+export const LARGE_REQUEST_BODY_CHARS = 64 * 1024;
+
+/** The draft's raw body was left out of memory (`BodyConfig.rawOmitted`). */
+export function isBodyOmitted(draft: Pick<RequestDraft, "body">): boolean {
+  return draft.body.rawOmitted !== undefined;
+}
+
+/** `draft` without a raw body over the limit, which stays stored with request `requestId`. */
+export function omitLargeBody(draft: RequestDraft, requestId: string): RequestDraft {
+  if (draft.body.rawOmitted || draft.body.raw.length <= LARGE_REQUEST_BODY_CHARS) return draft;
+  return {
+    ...draft,
+    body: { ...draft.body, raw: "", rawOmitted: { length: draft.body.raw.length, requestId } },
+  };
+}
+
+/** `draft` with the raw body it was loaded without. */
+export function withRawBody(draft: RequestDraft, raw: string): RequestDraft {
+  const { rawOmitted: _omitted, ...body } = draft.body;
+  return { ...draft, body: { ...body, raw } };
 }
 
 export interface RequestSettings {
@@ -344,6 +376,8 @@ export interface ConsoleNetworkEntry {
   requestBody: string;
   responseHeaders: ResponseHeader[];
   responseBody: string;
+  /** The body previews were dropped to stay within the console's memory budget. */
+  bodiesDropped?: boolean;
   redirected?: boolean;
   source?: ScriptSourceInfo;
 }
@@ -747,6 +781,9 @@ export interface PersistedSessionTab {
   activeResponseTab: ResponseSubTab;
   draft: RequestDraft;
 }
+
+/** A tab as a session save sends it: without its draft when that did not change since the last save. */
+export type SessionTabUpdate = Omit<PersistedSessionTab, "draft"> & { draft?: RequestDraft };
 
 export interface PersistedWorkspaceState {
   initialized: boolean;
@@ -1237,6 +1274,7 @@ export function cloneRequestDraft(
         ...r,
         file: stripFiles ? null : (r.file ?? null),
       })),
+      ...(draft.body.rawOmitted ? { rawOmitted: { ...draft.body.rawOmitted } } : {}),
     },
     settings: { ...draft.settings },
     scripts: ensureScripts(draft.scripts),

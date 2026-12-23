@@ -19,6 +19,8 @@ import {
   flattenRunOrder,
   prepareRequestExecution,
 } from "./index";
+import { generateCurlCommand } from "./curl";
+import { executeHttpRequest } from "./http";
 import { runSandboxedScript } from "./jsInterpreter";
 
 function makeJsonResponse(status: number, body: unknown): Response {
@@ -578,5 +580,32 @@ describe("WorkspaceStore.commitVariableMutations", () => {
     await ws.flushPersistence();
     const saved = await adapter.readJson<{ globals?: { key: string; value: string }[] }>("workspace");
     expect(saved?.globals?.map((v) => [v.key, v.value])).toEqual([["g", "1"]]);
+  });
+});
+
+describe("requests whose large body was left out of memory", () => {
+  test("are never sent or exported as cURL with an empty body", async () => {
+    const draft = createBlankRequestDraft({
+      method: "POST",
+      url: "https://api.test/upload",
+      body: { mode: "raw", rawLanguage: "json", raw: "", urlencoded: [], formdata: [], rawOmitted: { length: 70_000, requestId: "req1" } },
+    });
+    let fetched = 0;
+    const result = await executeHttpRequest(draft, {
+      fetchImpl: (async () => {
+        fetched += 1;
+        return new Response("{}");
+      }) as typeof fetch,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.ok ? "" : result.error.message).toContain("not loaded");
+    expect(fetched).toBe(0);
+    let thrown = "";
+    try {
+      generateCurlCommand(draft);
+    } catch (err) {
+      thrown = String(err);
+    }
+    expect(thrown).toContain("not loaded");
   });
 });

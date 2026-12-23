@@ -85,6 +85,7 @@ export const EN_RESPONSE_MESSAGES = {
   "console.requestBody": "Request Body",
   "console.responseHeaders": "Response Headers",
   "console.responseBody": "Response Body",
+  "console.bodiesNotKept": "Bodies not kept: older entries drop them to limit memory use.",
   "wsMessages.sent": "Sent",
   "wsMessages.received": "Received",
   "wsMessages.system": "System",

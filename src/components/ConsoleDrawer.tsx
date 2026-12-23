@@ -787,6 +787,12 @@ export function ConsoleDrawer() {
                       </Text>
                     </Scroll>
                   </View>
+                  <Text
+                    testID="console-bodies-dropped"
+                    class={netEntry()?.bodiesDropped ? "text-[11px] text-muted-foreground" : "hidden"}
+                  >
+                    {t("console.bodiesNotKept")}
+                  </Text>
                 </View>
 
                 {/* WebSocket detail */}

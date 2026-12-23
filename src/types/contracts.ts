@@ -28,6 +28,7 @@ import type {
   MainView,
   PersistedSessionTab,
   PersistedWorkspaceState,
+  SessionTabUpdate,
   PromptModalData,
   RequestDraft,
   RequestSubTab,
@@ -84,14 +85,22 @@ export interface WorkspaceRepository {
   ): Promise<void>;
 
   appendHistory(entry: HistoryEntry, limit: number): Promise<void>;
+  /**
+   * The raw body stored for request `requestId`, which the workspace load
+   * left out of its draft (`BodyConfig.rawOmitted`); `null` when it is gone.
+   * A repository without it keeps every body in memory, so its requests
+   * never leave one out.
+   */
+  getRequestRawBody?(requestId: string): Promise<string | null>;
   /** The entry with its request, `null` when there is none with this id. */
   getHistoryEntry(entryId: string): Promise<HistoryEntry | null>;
   deleteHistory(entryId: string): Promise<void>;
   clearHistory(): Promise<void>;
   pruneHistory(limit: number): Promise<number>;
 
+  /** Writes the open tabs; a tab sent without a draft keeps the one stored for it. */
   saveSession(
-    tabs: PersistedSessionTab[],
+    tabs: SessionTabUpdate[],
     activeTabId: string | null,
   ): Promise<void>;
   setSetting<T>(key: string, value: T): Promise<void>;
@@ -211,17 +220,24 @@ export interface WorkspaceStore {
   ): void;
   deleteCollectionRequest(collectionId: string, requestId: string): void;
   duplicateCollectionRequest(collectionId: string, requestId: string): void;
+  /**
+   * `draft` with the raw body the workspace load left out of it
+   * (`BodyConfig.rawOmitted`), read from storage; `draft` itself when it has
+   * its body. Rejects when the body cannot be read.
+   */
+  completeDraft(draft: RequestDraft): Promise<RequestDraft>;
+  /** Opens the saved request in a tab (the one it has, else a new one, with its full body). */
   openCollectionRequest(
     collectionId: string,
     folderId: string | null,
     item: CollectionRequestItem,
-  ): void;
+  ): Promise<void>;
   importPostmanJson(
     jsonText: string,
   ):
     | { ok: true; collection: Collection; requestCount: number }
     | { ok: false; error: string };
-  exportCollectionAsPostman(collectionId: string): string | null;
+  exportCollectionAsPostman(collectionId: string): Promise<string | null>;
   importCurlToNewTab(
     curlCommand: string,
   ): { ok: true; tabId: string } | { ok: false; error: string };

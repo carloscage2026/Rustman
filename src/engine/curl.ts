@@ -949,6 +949,10 @@ export function generateCurlCommand(
   draft: RequestDraft,
   variables?: Record<string, string>,
 ): string {
+  if (draft.body.rawOmitted) {
+    // Never export a large saved body as empty (`WorkspaceStore.completeDraft` reads it).
+    throw new Error("The request body is not loaded.");
+  }
   const resolved = variables ? interpolateDraft(draft, variables) : draft;
   const parts: string[] = ["curl"];
 

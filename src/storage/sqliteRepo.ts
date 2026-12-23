@@ -23,6 +23,7 @@ import type {
   PersistedWorkspaceState,
   RequestDraft,
   RequestTab,
+  SessionTabUpdate,
   SidebarSection,
   StoredHistoryEntry,
 } from "../types/models";
@@ -49,6 +50,7 @@ export interface SqliteNativeBridge {
   open(dbPath: string): Promise<string>;
   close(dbPath?: string | null): Promise<void>;
   loadWorkspace(dbPath: string): Promise<string>;
+  getRequestRawBody(dbPath: string, requestId: string): Promise<string | null>;
   getHistoryEntry(dbPath: string, entryId: string): Promise<string>;
   seedWorkspace(dbPath: string, payloadJson: string): Promise<void>;
   replaceWorkspace(dbPath: string, payloadJson: string): Promise<void>;
@@ -322,6 +324,11 @@ export function createSqliteWorkspaceRepository(
       });
     },
 
+    async getRequestRawBody(requestId: string): Promise<string | null> {
+      // Queued behind pending writes: a request just written is found.
+      return enqueue(() => bridge.getRequestRawBody(resolvedDbPath, requestId));
+    },
+
     async getHistoryEntry(entryId: string): Promise<HistoryEntry | null> {
       // Queued behind pending writes, so an entry just appended is found.
       return enqueue(async () => {
@@ -487,10 +494,12 @@ export function createSqliteWorkspaceRepository(
     },
 
     async saveSession(
-      tabs: PersistedSessionTab[],
+      tabs: SessionTabUpdate[],
       activeTabId: string | null,
     ): Promise<void> {
-      const payload = JSON.stringify(tabs.map(sanitizeSessionTabForPersist));
+      const payload = JSON.stringify(
+        tabs.map((t) => (t.draft ? sanitizeSessionTabForPersist({ ...t, draft: t.draft }) : { ...t })),
+      );
       await enqueue(() =>
         bridge.saveSession(resolvedDbPath, payload, activeTabId),
       );
@@ -1094,10 +1103,16 @@ export function createLegacyAdapterWorkspaceRepository(
     },
 
     async saveSession(
-      tabs: PersistedSessionTab[],
+      tabs: SessionTabUpdate[],
       activeTabId: string | null,
     ): Promise<void> {
-      state.tabs = tabs.map(sanitizeSessionTabForPersist);
+      // A tab sent without a draft keeps the one stored for it.
+      const stored = new Map(state.tabs.map((t) => [t.id, t.draft] as const));
+      state.tabs = tabs.map((t) => {
+        const draft = t.draft ?? stored.get(t.id);
+        if (!draft) throw new Error(`Session tab ${t.id} was sent without a draft but none is stored.`);
+        return sanitizeSessionTabForPersist({ ...t, draft });
+      });
       state.activeTabId = activeTabId;
       await adapter.writeJson(LEGACY_SESSION_KEY, {
         tabs: state.tabs,

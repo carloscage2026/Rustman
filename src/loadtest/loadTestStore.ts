@@ -49,7 +49,8 @@ export interface LoadTestStoreOptions {
   workspace: Pick<
     WorkspaceStore,
     "collections" | "environments" | "globals" | "activeEnvId" | "showToast" | "openMainView" | "mainView" | "showRequestView" | "saveToDataFile"
-  >;
+  > &
+    Partial<Pick<WorkspaceStore, "completeDraft">>;
   scenario: (id: string) => Scenario | null;
   dataFile: (id: string) => Promise<DataFile | null>;
   authRuntime?: () => AuthRuntime | undefined;
@@ -388,6 +389,7 @@ export function createLoadTestStore(options: LoadTestStoreOptions): LoadTestStor
       if (!test) throw new Error("The load test was deleted.");
       const compiled = await compileLoadTest(test, {
         collections: ws.collections(),
+        ...(ws.completeDraft ? { completeDraft: ws.completeDraft } : {}),
         environments: ws.environments(),
         globals: ws.globals(),
         scenario: options.scenario,

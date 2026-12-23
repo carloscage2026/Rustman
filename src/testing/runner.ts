@@ -87,6 +87,11 @@ export interface RunSession {
 
 export interface RunnerDeps {
   collections(): Collection[];
+  /**
+   * A saved request's draft with the raw body the workspace load left out
+   * (`BodyConfig.rawOmitted`); runs need it before sending.
+   */
+  completeDraft?(draft: RequestDraft): Promise<RequestDraft>;
   environments(): Environment[];
   activeEnvironmentId(): string | null;
   globals(): EnvVariable[];
@@ -846,6 +851,14 @@ export async function runTests(input: RunInput, deps: RunnerDeps): Promise<RunRe
     }
     if (isWebSocketDraft(resolved.draft)) {
       return { result: bare("skipped", "WebSocket requests do not run in tests.") };
+    }
+    if (resolved.draft.body.rawOmitted) {
+      try {
+        if (!deps.completeDraft) throw new Error("The request's body is not loaded.");
+        resolved.draft = await deps.completeDraft(resolved.draft);
+      } catch (err) {
+        return { result: bare("error", err instanceof Error ? err.message : String(err)) };
+      }
     }
 
     // Case variables: the narrowest layer, for this step only.

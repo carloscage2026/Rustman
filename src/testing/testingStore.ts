@@ -439,6 +439,7 @@ export function createTestingStore(options: TestingStoreOptions): TestingStore {
           },
           {
             collections: () => ws.collections(),
+            completeDraft: (draft) => ws.completeDraft(draft),
             environments: () => ws.environments(),
             activeEnvironmentId: () => ws.activeEnvId(),
             globals: () => ws.globals(),

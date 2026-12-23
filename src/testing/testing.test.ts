@@ -8,7 +8,7 @@ import type {
   Environment,
   RequestDraft,
 } from "../types/models";
-import { createBlankRequestDraft, createId, createKeyValueRow } from "../types/models";
+import { createBlankRequestDraft, createId, createKeyValueRow, withRawBody } from "../types/models";
 import {
   buildCollectionRunPlan,
   createCollectionRunConfig,
@@ -335,6 +335,44 @@ describe("collection run plans", () => {
 // ---------------------------------------------------------------------------
 
 describe("runner", () => {
+  test("a request whose large body was left out of memory is sent with the body read back", async () => {
+    const big = "x".repeat(70_000);
+    const item = request("big", "Big", {
+      method: "POST",
+      body: { mode: "raw", rawLanguage: "text", raw: "", urlencoded: [], formdata: [], rawOmitted: { length: big.length, requestId: "big" } },
+    });
+    const shop = collectionOf([item]);
+    const sent: string[] = [];
+    const net = router({
+      "POST /big": (_c, _n, init) => {
+        sent.push(String(init?.body ?? ""));
+        return json(200, { ok: true });
+      },
+    });
+    const read: string[] = [];
+    const deps = makeDeps([shop], net.impl, {
+      completeDraft: async (draft) => {
+        read.push(draft.body.rawOmitted!.requestId);
+        return withRawBody(draft, big);
+      },
+    });
+    const rec = recordResults();
+    const report = await runTests(collectionRun(shop, {}, { onEvent: rec.onEvent }), deps);
+    expect(report.status).toBe("passed");
+    expect(read).toEqual(["big"]);
+    expect(sent).toEqual([big]);
+    // The collection keeps the light draft.
+    expect(shop.requests[0].draft.body.raw).toBe("");
+
+    // Without a way to read it, the step fails instead of sending an empty body.
+    const sentBefore = sent.length;
+    const noRead = recordResults();
+    await runTests(collectionRun(shop, {}, { onEvent: noRead.onEvent }), makeDeps([shop], net.impl));
+    expect(noRead.results[0].outcome).toBe("error");
+    expect(noRead.results[0].errorMessage).toContain("not loaded");
+    expect(sent.length).toBe(sentBefore);
+  });
+
   test("data-driven iterations carry variables between steps and persist them once at the end", async () => {
     const shop = collectionOf(
       [

@@ -133,7 +133,10 @@ pub struct PersistedSessionTabDto {
     pub active_request_tab: String,
     #[serde(default = "default_response_tab")]
     pub active_response_tab: String,
-    pub draft: Value,
+    /// The tab's request. A save leaves it out for a tab whose draft did not
+    /// change since it was last stored, which then keeps the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Value>,
 }
 
 fn default_request_tab() -> String {

@@ -28,7 +28,7 @@ use super::plan::{Body, CompiledPlan, DataMode, LoadModel, RequestStep, Step, ta
 use crate::checks::eval::{Response, evaluate_assertion, evaluate_extractor};
 use crate::checks::model::{AssertionInput, NameValue, ResponseMeta};
 use crate::http::cookies::Jar;
-use crate::http::runtime::{build_client_with, runtime};
+use crate::http::runtime::{acquire_load_runtime, build_client_with, release_load_runtime};
 use crate::http::transport::{self, AllowFn, Failure, Input};
 
 /// Thresholds are not checked for aborting before this many requests.
@@ -85,6 +85,10 @@ pub struct LoadRun {
     overrides: RwLock<HashMap<String, String>>,
     client: reqwest::Client,
     allow: AllowFn,
+    /// The load-test runtime the run's tasks run on.
+    rt: tokio::runtime::Handle,
+    /// The run gave its runtime back (`release`).
+    released: AtomicBool,
 }
 
 fn unix_ms() -> i64 {
@@ -146,6 +150,7 @@ impl LoadRun {
             ));
         }
         let client = build_client_with(false, plan.http.keep_alive)?;
+        let rt = acquire_load_runtime()?;
         let steps = plan.request_steps.len();
         let run = Arc::new(LoadRun {
             id,
@@ -167,10 +172,20 @@ impl LoadRun {
             overrides: RwLock::new(HashMap::new()),
             client,
             allow,
+            rt,
+            released: AtomicBool::new(false),
         });
         let controller = run.clone();
-        runtime().spawn(async move { controller.control().await });
+        run.rt.spawn(async move { controller.control().await });
         Ok(run)
+    }
+
+    /// Gives the load-test runtime back once the run is no longer needed
+    /// (`LoadTest.forget`); idempotent.
+    pub fn release(&self) {
+        if !self.released.swap(true, Ordering::SeqCst) {
+            release_load_runtime();
+        }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -226,7 +241,7 @@ impl LoadRun {
     async fn control(self: Arc<Self>) {
         let ticker = {
             let run = self.clone();
-            runtime().spawn(async move { run.tick_seconds().await })
+            self.rt.spawn(async move { run.tick_seconds().await })
         };
         let vus = match self.plan.model {
             LoadModel::Vus => self.run_closed().await,
@@ -267,7 +282,7 @@ impl LoadRun {
             while spawned < target {
                 let run = self.clone();
                 let id = spawned;
-                handles.push(runtime().spawn(async move { run.closed_vu(id).await }));
+                handles.push(self.rt.spawn(async move { run.closed_vu(id).await }));
                 spawned += 1;
                 self.started_vus.store(spawned, Ordering::SeqCst);
             }
@@ -311,7 +326,7 @@ impl LoadRun {
         let spawn_vu = |id: u32, first: Option<(u64, Instant)>, handles: &mut Vec<JoinHandle<()>>| {
             let run = self.clone();
             let idle = idle.clone();
-            handles.push(runtime().spawn(async move { run.open_vu(id, idle, first).await }));
+            handles.push(self.rt.spawn(async move { run.open_vu(id, idle, first).await }));
         };
         for _ in 0..self.plan.pre_allocated_vus {
             spawn_vu(spawned, None, &mut handles);

@@ -1,8 +1,8 @@
 {
   "name": "Rustman",
   "id": "com.rustman.app",
-  "version": "1.13.1",
-  "build": 15,
+  "version": "1.13.2",
+  "build": 16,
   "singleInstance": true,
   "rust": "ext/rustman-native",
   "icon": "assets/icon.png",

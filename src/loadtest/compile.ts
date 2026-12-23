@@ -28,6 +28,8 @@ import type { LoadTestConfig } from "./types";
 
 export interface CompileContext {
   collections: Collection[];
+  /** A saved request's draft with the raw body the workspace load left out. */
+  completeDraft?: (draft: RequestDraft) => Promise<RequestDraft>;
   environments: Environment[];
   globals: EnvVariable[];
   scenario: (id: string) => Scenario | null;
@@ -223,6 +225,30 @@ export async function compileLoadTest(test: LoadTestConfig, ctx: CompileContext)
       },
     }));
   }
+
+  // Bodies the workspace load left out are read now: the plan sends them.
+  const completing: Promise<void>[] = [];
+  const fill = (nodes: Node[]) => {
+    for (const n of nodes) {
+      if (n.kind === "request") {
+        if (n.source.draft.body.rawOmitted) {
+          const source = n.source;
+          completing.push(
+            (ctx.completeDraft ?? (() => Promise.reject(new Error("not loaded"))))(source.draft).then(
+              (draft) => {
+                source.draft = draft;
+              },
+              () => {
+                throw new LoadCompileError(`The body of "${source.name}" could not be read.`);
+              },
+            ),
+          );
+        }
+      } else if (n.kind !== "delay") fill(n.children);
+    }
+  };
+  fill(tree);
+  await Promise.all(completing);
 
   // 2. Names only known at run time: extractors' and the data file's.
   const runtimeNames = new Set<string>(ENGINE_VARIABLES);
