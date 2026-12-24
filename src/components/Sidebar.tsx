@@ -40,7 +40,7 @@ import {
 import { useTesting } from "../testing";
 import { useLoadTests } from "../loadtest";
 import { TestingSidebar } from "./testing/TestingSidebar";
-import { AppButton, MethodBadge, statusBadgeClasses, Visible } from "./ui";
+import { AppButton, MethodBadge, statusBadgeClasses, TextTooltip, Visible } from "./ui";
 
 /** Scenarios the request menu offers to add a request to. */
 const ADD_TO_SCENARIO_SLOTS = [0, 1, 2, 3, 4, 5] as const;
@@ -970,7 +970,7 @@ export function Sidebar() {
                   <Button
                     testID={colRow() ? `col-quick-add-${index()}` : undefined}
                     accessibilityLabel={`Add request to ${colRow()?.collection.name ?? ""}`}
-                    tooltip="Add request"
+                    tooltip={<TextTooltip text={t("sidebar.collections.addRequest")} />}
                     onPress={() => {
                       const r = colRow();
                       if (r) createAndOpenRequest(r.collection.id, null);
@@ -984,7 +984,7 @@ export function Sidebar() {
                     <Button
                       testID={colRow() ? `col-menu-${index()}` : undefined}
                       accessibilityLabel={`Collection actions for ${colRow()?.collection.name ?? ""}`}
-                      tooltip="Collection actions"
+                      tooltip={<TextTooltip text={t("sidebar.collections.collectionActions")} />}
                       onPress={() => {
                         const r = colRow();
                         if (!r) return;
@@ -1048,7 +1048,7 @@ export function Sidebar() {
                     <Button
                       testID={fldRow() ? `fld-menu-${index()}` : undefined}
                       accessibilityLabel={`Folder actions for ${fldRow()?.folder.name ?? ""}`}
-                      tooltip="Folder actions"
+                      tooltip={<TextTooltip text={t("sidebar.collections.folderActions")} />}
                       onPress={() => {
                         const r = fldRow();
                         if (!r) return;
@@ -1113,7 +1113,7 @@ export function Sidebar() {
                     <Button
                       testID={reqRow() ? `req-menu-${index()}` : undefined}
                       accessibilityLabel={`Request actions for ${reqRow()?.item.name ?? ""}`}
-                      tooltip="Request actions"
+                      tooltip={<TextTooltip text={t("sidebar.collections.requestActions")} />}
                       onPress={() => {
                         const r = reqRow();
                         if (!r) return;
@@ -1143,6 +1143,8 @@ export function Sidebar() {
           align="end"
           offset={4}
           margin={8}
+          // Hidden while closed: let right clicks reach context menus (see DropdownMenu).
+          closing={!actionMenu()}
           onPressOutside={() => {
             if (actionMenu()) actionMenu.set(null);
           }}
@@ -1516,7 +1518,7 @@ export function Sidebar() {
                 <Button
                   testID={`history-del-${index()}`}
                   accessibilityLabel={t("sidebar.deleteHistoryItem")}
-                  tooltip={t("sidebar.removeFromHistory")}
+                  tooltip={<TextTooltip text={t("sidebar.removeFromHistory")} />}
                   onPress={() => ws.deleteHistoryEntry(entry().id)}
                   class="w-6 h-6 items-center justify-center rounded hover:bg-destructive/20"
                 >
@@ -1677,7 +1679,7 @@ export function Sidebar() {
                   <Button
                     testID={`env-rename-${index()}`}
                     accessibilityLabel={`Rename ${env().name}`}
-                    tooltip={t("sidebar.envs.renameTitle")}
+                    tooltip={<TextTooltip text={t("sidebar.envs.renameTitle")} />}
                     onPress={() => promptRenameEnvironment(env())}
                     class="w-5 h-5 items-center justify-center rounded hover:bg-accent"
                   >
@@ -1687,7 +1689,7 @@ export function Sidebar() {
                   <Button
                     testID={`env-delete-${index()}`}
                     accessibilityLabel={`Delete ${env().name}`}
-                    tooltip={t("sidebar.deleteEnvironment")}
+                    tooltip={<TextTooltip text={t("sidebar.deleteEnvironment")} />}
                     onPress={() => {
                       const deletedName = env().name;
                       ws.deleteEnvironment(env().id);
@@ -1800,9 +1802,13 @@ export function Sidebar() {
                         : t("sidebar.maskAsSecret")
                     }
                     tooltip={
-                      variable().secret
-                        ? t("sidebar.secretMaskedClickToShow")
-                        : t("sidebar.plaintextClickToMask")
+                      <TextTooltip
+                        text={
+                          variable().secret
+                            ? t("sidebar.secretMaskedClickToShow")
+                            : t("sidebar.plaintextClickToMask")
+                        }
+                      />
                     }
                     onPress={() =>
                       updateEnvVar(variable().id, {
@@ -1828,7 +1834,7 @@ export function Sidebar() {
                   <Button
                     testID={`env-var-del-${index()}`}
                     accessibilityLabel={t("sidebar.deleteVariable")}
-                    tooltip={t("sidebar.deleteVariable")}
+                    tooltip={<TextTooltip text={t("sidebar.deleteVariable")} />}
                     onPress={() => deleteEnvVar(variable().id)}
                     class="w-5 h-5 items-center justify-center rounded hover:bg-destructive/20"
                   >

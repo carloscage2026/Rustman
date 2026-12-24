@@ -528,6 +528,7 @@ export function WebSocketBuilder() {
 
         <Input
           testID="ws-name-input"
+          autoCorrect={false}
           value={draft().name}
           placeholder={t("tab.untitledWebSocket")}
           onChange={({ value }) =>

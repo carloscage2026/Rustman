@@ -566,6 +566,7 @@ export function Modals() {
             </Text>
             <Input
               testID="save-name-input"
+              autoCorrect={false}
               value={saveName()}
               placeholder={t("modals.eGListUsers")}
               submitBehavior="submit"
@@ -623,6 +624,7 @@ export function Modals() {
             >
               <Input
                 testID="save-new-col-input"
+                autoCorrect={false}
                 value={newSaveColName()}
                 placeholder={t("modals.newCollectionName")}
                 submitBehavior="submit"
@@ -784,6 +786,7 @@ export function Modals() {
           </Text>
           <Input
             testID="prompt-input"
+            autoCorrect={false}
             value={promptValue()}
             placeholder={ws.promptModalData()?.placeholder ?? ""}
             submitBehavior="submit"

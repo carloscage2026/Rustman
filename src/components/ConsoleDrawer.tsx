@@ -36,7 +36,7 @@ import type {
   ConsoleScriptErrorEntry,
   ConsoleWebSocketEntry,
 } from "../types/models";
-import { AppButton, MethodBadge, statusBadgeClasses, Visible } from "./ui";
+import { AppButton, MethodBadge, statusBadgeClasses, TextTooltip, Visible } from "./ui";
 
 type ConsoleFilter = "all" | "network" | "log" | "info" | "warn" | "error";
 
@@ -298,7 +298,7 @@ export function StatusBar() {
         <Button
           testID="statusbar-database-btn"
           accessibilityLabel={t("console.databaseStorage")}
-          tooltip={t("console.viewSqliteStorageStatusBackupIntegrity")}
+          tooltip={<TextTooltip text={t("console.viewSqliteStorageStatusBackupIntegrity")} />}
           onPress={() => ws.openDatabaseModal()}
           class="flex-row items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent"
         >

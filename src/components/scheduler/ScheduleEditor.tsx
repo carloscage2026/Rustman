@@ -177,6 +177,7 @@ export function ScheduleEditor() {
         <View class="flex-row items-center gap-2">
           <Input
             testID="schedule-name"
+            autoCorrect={false}
             value={schedule()?.name ?? ""}
             onChange={({ value }) => update((s) => ({ ...s, name: value }))}
             class="flex-1 rounded border border-input bg-card px-2 py-1.5 text-sm font-semibold text-foreground"

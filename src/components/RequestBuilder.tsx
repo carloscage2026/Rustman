@@ -921,6 +921,7 @@ export function RequestBuilder() {
 
         <Input
           testID="request-name-input"
+          autoCorrect={false}
           value={draft().name}
           placeholder={t("tab.untitledRequest")}
           onChange={({ value }) =>
@@ -965,6 +966,7 @@ export function RequestBuilder() {
                   />
                   <Input
                     testID={`path-var-desc-${index()}`}
+                    autoCorrect={false}
                     value={row().description ?? ""}
                     placeholder={t("common.description")}
                     onChange={({ value }) => setPathVariable(row().key, { description: value })}

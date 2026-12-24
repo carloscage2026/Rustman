@@ -1,6 +1,6 @@
 //! A display link for macOS 13.
 //!
-//! NSH 0.8.1's macOS host makes its display link with
+//! NSH's macOS host (0.8.1 through 0.11.0) makes its display link with
 //! `-[NSView displayLinkWithTarget:selector:]`, which macOS 14 added. On
 //! macOS 13 that call fails, so the host aborted whenever the app needed a
 //! display frame: a list binding its rows over frames, a scroll glide, an

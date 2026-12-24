@@ -19,12 +19,12 @@ import type { ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import appIcon from "../../assets/icon.png";
-import { useI18n } from "../i18n";
+import { shortcutLabel, useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type { EnvVariable } from "../types/models";
 import { isWebSocketDraft } from "../types/models";
 import { useUpdater } from "../updater";
-import { AppButton, DropdownMenu } from "./ui";
+import { AppButton, DropdownMenu, TextTooltip } from "./ui";
 
 const NO_ENV_VALUE = "__none__";
 const MAX_PREVIEW_SLOTS = 10;
@@ -52,6 +52,10 @@ export function TopBar() {
   const updater = useUpdater();
   const i18n = useI18n();
   const { t } = i18n;
+  const sidebarToggleLabel = () =>
+    t(ws.sidebarCollapsed() ? "topbar.expandSidebar" : "topbar.collapseSidebar", {
+      keys: shortcutLabel("mod+b"),
+    });
   const previewOpen = signal(false);
   const previewTriggerRef = signal<ViewRef | null>(null);
 
@@ -103,16 +107,8 @@ export function TopBar() {
       <View class="flex-row items-center gap-2">
         <Button
           testID="topbar-sidebar-toggle-btn"
-          accessibilityLabel={
-            ws.sidebarCollapsed()
-              ? t("topbar.expandSidebar")
-              : t("topbar.collapseSidebar")
-          }
-          tooltip={
-            ws.sidebarCollapsed()
-              ? t("topbar.expandSidebar")
-              : t("topbar.collapseSidebar")
-          }
+          accessibilityLabel={sidebarToggleLabel()}
+          tooltip={<TextTooltip text={sidebarToggleLabel()} />}
           selected={!ws.sidebarCollapsed()}
           onPress={() => ws.toggleSidebarCollapsed()}
           class={`w-7 h-7 items-center justify-center rounded-(--radius) border hover:bg-accent ${
@@ -209,7 +205,7 @@ export function TopBar() {
             <Button
               testID="topbar-env-preview-btn"
               accessibilityLabel={t("topbar.envPreviewTooltip")}
-              tooltip={t("topbar.envPreviewTooltip")}
+              tooltip={<TextTooltip text={t("topbar.envPreviewTooltip")} />}
               expanded={previewOpen()}
               hasPopup
               onPress={() => previewOpen.update((v) => !v)}
@@ -234,6 +230,8 @@ export function TopBar() {
               align="end"
               offset={6}
               margin={8}
+              // Hidden while closed: let right clicks reach context menus (see DropdownMenu).
+              closing={!previewOpen()}
               onPressOutside={() => {
                 if (previewOpen()) previewOpen.set(false);
               }}
@@ -402,7 +400,7 @@ export function TopBar() {
         <Button
           testID="topbar-update-btn"
           accessibilityLabel={t("topbar.softwareUpdates")}
-          tooltip={t("topbar.updatesTooltip")}
+          tooltip={<TextTooltip text={t("topbar.updatesTooltip")} />}
           onPress={() => updater.openModal()}
           class={`flex-row items-center gap-1.5 rounded-(--radius) border px-2 py-1 hover:bg-accent ${
             updater.hasActionableUpdate()

@@ -230,6 +230,7 @@ export function LoadTestEditor() {
         <View class="flex-row items-center gap-2">
           <Input
             testID="loadtest-name"
+            autoCorrect={false}
             value={test()?.name ?? ""}
             onChange={({ value }) => update((t) => ({ ...t, name: value }))}
             class="flex-1 rounded border border-input bg-card px-2 py-1.5 text-sm font-semibold text-foreground"

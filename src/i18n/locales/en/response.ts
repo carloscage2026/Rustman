@@ -115,5 +115,9 @@ export const EN_RESPONSE_MESSAGES = {
   "testResults.noTestResultsYet": "No test results yet",
   "testResults.addPmTestAssertionsInThe": "Add pm.test() assertions in the request, folder, or collection Scripts tab.",
   "structuredBody.noMatches": "No matches",
+  "structuredBody.matchCase": "Match case",
+  "structuredBody.previousMatch": "Previous match ({keys})",
+  "structuredBody.nextMatch": "Next match (Enter / {keys})",
+  "structuredBody.closeSearch": "Close search",
   "structuredBody.searchJsonXmlResponse": "Search JSON / XML response...",
 } as const;

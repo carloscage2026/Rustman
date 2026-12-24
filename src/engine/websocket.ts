@@ -17,7 +17,7 @@ import {
   interpolateString,
 } from "./variables";
 
-/** NSH 0.8.1 native WebSocket single-frame payload limit (8 MiB). */
+/** NSH native WebSocket single-frame payload limit (8 MiB). */
 export const MAX_WS_PAYLOAD_BYTES = 8 * 1024 * 1024;
 
 /** RFC 6455 close reason limit (123 UTF-8 bytes). */
@@ -41,7 +41,7 @@ export const FORBIDDEN_WS_HANDSHAKE_HEADERS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Minimal duck-typed interface matching NSH 0.8.1's `WebSocketConnection`.
+ * Minimal duck-typed interface matching NSH's `WebSocketConnection`.
  * Enables deterministic unit and UI tests without opening real sockets.
  */
 export interface WebSocketConnectionLike {

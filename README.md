@@ -1,6 +1,6 @@
 # Rustman
 
-A fast, native Postman-like API client built with **[Native Shell (nsh.dev)](https://nsh.dev)** (`nsh 0.8.1`).
+A fast, native Postman-like API client built with **[Native Shell (nsh.dev)](https://nsh.dev)** (`nsh 0.11.0`).
 
 Rustman runs directly on macOS AppKit via NSH's native Rust core and QuickJS engine—providing CORS-free native HTTP requests, local filesystem persistence, multi-tab request editing, collections, environments, and Postman v2.1 / cURL interoperability in a lightweight native desktop app.
 
@@ -149,7 +149,7 @@ Rustman/
 
 ## Commands
 
-Requires **[nsh 0.8.1+](https://nsh.dev)** installed (`nsh --version`).
+Requires **[nsh 0.11.0+](https://nsh.dev)** installed (`nsh --version`).
 
 ```bash
 # Run interactively on macOS with hot reload
@@ -176,7 +176,7 @@ nsh package --target macos
 
 ## Releases & Auto-Updates (Stable & Beta)
 
-Rustman uses NSH 0.8.1's native `nsh/updater` module with **Ed25519 signed manifests** (`latest.json` + `latest.json.sig`) and **zstd delta patches** (`--previous`).
+Rustman uses NSH's native `nsh/updater` module with **Ed25519 signed manifests** (`latest.json` + `latest.json.sig`) and **zstd delta patches** (`--previous`).
 
 ### In-App Auto-Updater
 - Open **Software Updates** from the Top Bar (`Updates`), Status Bar (`vX.Y.Z · Stable/Beta`), or System Tray (`Check for Updates…`).
@@ -219,6 +219,6 @@ and `platforms`: `all`, or `windows` to leave the macOS builds out.
 ## Platform Notes
 
 - Upgrading to schema v2 (collection and folder auth) first copies the database to `~/.rustman/backups/rustman-v1-before-v2-<time>.db`.
-- On macOS 13, NSH 0.8.1's macOS host makes its display link with `-[NSView displayLinkWithTarget:selector:]`, a macOS 14 API, so it used to abort whenever the app needed display frames (a long list filling in, a large response, wheel scrolling, edits). The app's Rust crate now adds that method on macOS 13 at startup (`ext/rustman-native/src/macos13.rs`): a stand-in display link driven by a run-loop timer that stops while nothing needs frames. macOS 14 and later use their own.
+- On macOS 13, NSH's macOS host (0.8.1 through 0.11.0) makes its display link with `-[NSView displayLinkWithTarget:selector:]`, a macOS 14 API, so it used to abort whenever the app needed display frames (a long list filling in, a large response, wheel scrolling, edits). The app's Rust crate now adds that method on macOS 13 at startup (`ext/rustman-native/src/macos13.rs`): a stand-in display link driven by a run-loop timer that stops while nothing needs frames. macOS 14 and later use their own.
 - Persisted workspace data and exported files are stored in `~/.rustman` (`dataDir: "${homeDir}/.rustman"` in `nsh.json`).
-- All UI components are engineered to run cleanly on both macOS 14+ and macOS 13.7.x Ventura (`nsh 0.8.1`'s `nsh-macos-host`) by avoiding display-link animations, `NSView` teardown on interactive toggles, and rubber-band scroll bounce (`bounces={false}`).
+- All UI components are engineered to run cleanly on both macOS 14+ and macOS 13.7.x Ventura by avoiding display-link animations, `NSView` teardown on interactive toggles, and rubber-band scroll bounce (`bounces={false}`).

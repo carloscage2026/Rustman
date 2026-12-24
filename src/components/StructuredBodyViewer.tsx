@@ -13,8 +13,9 @@
 import { computed, effect, List, Scroll, signal, Text, untracked, View } from "nsh";
 import type { InputRef, ListRef } from "nsh";
 import { Button, Input } from "nsh/base";
-import { useI18n } from "../i18n";
+import { shortcutLabel, useI18n } from "../i18n";
 import { tokenizeLineWithHighlights } from "../engine";
+import { TextTooltip } from "./ui";
 import type {
   BodySearchResult,
   StructuredDocument,
@@ -168,7 +169,7 @@ export function StructuredBodySearchBar(props: {
       <Button
         testID="res-search-case-btn"
         accessibilityLabel="Match case"
-        tooltip="Match case"
+        tooltip={<TextTooltip text={t("structuredBody.matchCase")} />}
         selected={props.caseSensitive}
         onPress={props.onToggleCaseSensitive}
         class={`px-1.5 py-0.5 rounded border ${
@@ -189,7 +190,7 @@ export function StructuredBodySearchBar(props: {
       <Button
         testID="res-search-prev-btn"
         accessibilityLabel="Previous match"
-        tooltip="Previous match (Shift+Cmd+G)"
+        tooltip={<TextTooltip text={t("structuredBody.previousMatch", { keys: shortcutLabel("mod+shift+g") })} />}
         disabled={props.matchCount === 0}
         onPress={props.onPrevMatch}
         class="w-6 h-6 items-center justify-center rounded border border-border bg-card hover:bg-accent disabled:opacity-40"
@@ -200,7 +201,7 @@ export function StructuredBodySearchBar(props: {
       <Button
         testID="res-search-next-btn"
         accessibilityLabel="Next match"
-        tooltip="Next match (Enter / Cmd+G)"
+        tooltip={<TextTooltip text={t("structuredBody.nextMatch", { keys: shortcutLabel("mod+g") })} />}
         disabled={props.matchCount === 0}
         onPress={props.onNextMatch}
         class="w-6 h-6 items-center justify-center rounded border border-border bg-card hover:bg-accent disabled:opacity-40"
@@ -211,7 +212,7 @@ export function StructuredBodySearchBar(props: {
       <Button
         testID="res-search-close-btn"
         accessibilityLabel="Close search"
-        tooltip="Close search"
+        tooltip={<TextTooltip text={t("structuredBody.closeSearch")} />}
         onPress={props.onClose}
         class="w-6 h-6 items-center justify-center rounded hover:bg-accent"
       >

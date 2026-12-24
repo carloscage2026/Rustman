@@ -1,5 +1,5 @@
 /**
- * Rustman — Native macOS API Client built on NSH 0.8.1.
+ * Rustman — Native macOS API Client built on NSH 0.11.0.
  *
  * CRITICAL macOS 13.7.8 rule:
  * - Mount with plain `mount(App)` returning `<View class="flex-1 ...">`.

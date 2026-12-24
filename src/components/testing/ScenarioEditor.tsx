@@ -554,6 +554,7 @@ export function ScenarioEditor() {
         <View class="flex-row items-center gap-2">
           <Input
             testID="scenario-name-input"
+            autoCorrect={false}
             value={scenario()?.name ?? ""}
             onChange={({ value }) => rename(value)}
             class="flex-1 rounded border border-input bg-card px-2 py-1.5 text-sm font-semibold text-foreground"
@@ -964,6 +965,7 @@ export function ScenarioEditor() {
               <Text class="text-[11px] font-medium text-muted-foreground">Description</Text>
               <Input
                 testID="scenario-description"
+                autoCorrect={false}
                 value={scenario()?.description ?? ""}
                 placeholder="What this scenario checks"
                 multiline

@@ -65,7 +65,7 @@ export function createNativeUpdaterBridge(): UpdaterBridge {
         return {
           version: null,
           build: null,
-          nshVersion: "0.8.1",
+          nshVersion: "0.11.0",
           packages: false,
         };
       }

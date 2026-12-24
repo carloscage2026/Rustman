@@ -204,6 +204,7 @@ export function BlockConfig(props: {
         <Label text="Name" />
         <Input
           testID="block-name"
+          autoCorrect={false}
           value={(props.step && "name" in props.step ? props.step.name : "") ?? ""}
           placeholder="Shown on the canvas and in reports"
           onChange={({ value }) =>

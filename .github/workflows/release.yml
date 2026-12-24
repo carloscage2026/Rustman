@@ -1,7 +1,7 @@
 name: Release
 
 # Release pipeline supporting both Stable and Beta (Pre-release) channels
-# with NSH 0.8.1 signed auto-update manifests and zstd delta patches:
+# with NSH 0.11.0 signed auto-update manifests and zstd delta patches:
 #
 # 1. Tag push (`v*`):
 #    - `v1.2.0`        -> Stable GitHub Release (marked Latest; updates Stable feed,
@@ -64,7 +64,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NSH_VERSION: "0.8.1"
+  NSH_VERSION: "0.11.0"
 
 jobs:
   prepare:

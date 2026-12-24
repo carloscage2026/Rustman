@@ -1,4 +1,4 @@
-import { context, signal } from "nsh";
+import { context, platform, signal } from "nsh";
 import { setLocale as setNshLocale } from "nsh/i18n";
 import { createStoreAdapter } from "../storage/adapter";
 import {
@@ -36,6 +36,22 @@ export {
 };
 
 export const UI_LOCALE_STORAGE_KEY = "ui-locale";
+
+/**
+ * A key binding as `keymap` takes it (`"mod+shift+g"`) the way this platform
+ * writes it: `"Shift+Cmd+G"` on macOS, `"Ctrl+Shift+G"` elsewhere (`mod` is
+ * Command on macOS and Control elsewhere).
+ */
+export function shortcutLabel(binding: string): string {
+  const mac = platform.os === "macos" || platform.os === "ios";
+  const parts = binding.toLowerCase().split("+");
+  const key = parts.pop() ?? "";
+  const has = (name: string) => parts.includes(name);
+  const ctrl = has("ctrl") || (!mac && has("mod"));
+  const mods = [ctrl && "Ctrl", has("alt") && "Alt", has("shift") && "Shift", mac && has("mod") && "Cmd"];
+  const keyLabel = key.length === 1 ? key.toUpperCase() : key.charAt(0).toUpperCase() + key.slice(1);
+  return [...mods.filter((m): m is string => typeof m === "string"), keyLabel].join("+");
+}
 
 function interpolate(template: string, params?: TranslationParams): string {
   if (!params) return template;

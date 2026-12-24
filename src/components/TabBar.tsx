@@ -11,10 +11,10 @@
 import { List, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Menu } from "nsh/desktop";
-import { useI18n } from "../i18n";
+import { shortcutLabel, useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import { getRequestBadgeLabel, isWebSocketDraft } from "../types/models";
-import { MethodBadge } from "./ui";
+import { MethodBadge, TextTooltip } from "./ui";
 
 export function TabBar() {
   const ws = useWorkspace();
@@ -141,7 +141,7 @@ export function TabBar() {
       <Button
         testID="tabbar-duplicate-btn"
         accessibilityLabel={t("tab.dupLabel")}
-        tooltip={t("tab.dupLabel")}
+        tooltip={<TextTooltip text={t("tab.dupLabel")} />}
         onPress={() => ws.duplicateTab(ws.activeTabId())}
         class="h-7 px-2 items-center justify-center rounded hover:bg-accent active:bg-accent/80"
       >
@@ -153,7 +153,7 @@ export function TabBar() {
       <Button
         testID="tabbar-new-btn"
         accessibilityLabel={t("tab.newLabel")}
-        tooltip={t("tab.newTooltip")}
+        tooltip={<TextTooltip text={t("tab.newTooltip", { keys: shortcutLabel("mod+t") })} />}
         onPress={() => ws.newTab()}
         class="w-7 h-7 items-center justify-center rounded hover:bg-accent active:bg-accent/80"
       >
@@ -163,7 +163,7 @@ export function TabBar() {
       <Button
         testID="tabbar-new-ws-btn"
         accessibilityLabel={t("tab.newWsLabel")}
-        tooltip={t("tab.newWsTooltip")}
+        tooltip={<TextTooltip text={t("tab.newWsTooltip")} />}
         onPress={() => ws.newWebSocketTab()}
         class="h-7 px-2 items-center justify-center rounded border border-teal-500/35 bg-teal-500/10 hover:bg-teal-500/20 active:bg-teal-500/25"
       >

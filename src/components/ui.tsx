@@ -16,7 +16,7 @@
 
 import { computed, effect, List, Overlay, signal, Text, untracked, View } from "nsh";
 import type { JSX, ViewRef } from "nsh";
-import { Button, Checkbox, Input } from "nsh/base";
+import { Button, Checkbox, Input, Tooltip } from "nsh/base";
 import { useI18n } from "../i18n";
 import { useWorkspace } from "../types/contracts";
 import type { HttpMethod, KeyValueRow } from "../types/models";
@@ -187,6 +187,22 @@ export function StatusBadge(props: { status: number; statusText?: string }) {
 }
 
 // ---------------------------------------------------------------------------
+// TextTooltip
+// ---------------------------------------------------------------------------
+
+/**
+ * A view's `tooltip` with text: `tooltip={<TextTooltip text={t("...")} />}`.
+ * `tooltip` takes an element; text alone shows nothing.
+ */
+export function TextTooltip(props: { text: string }) {
+  return (
+    <Tooltip class="max-w-[280px] rounded border border-border bg-popover px-2 py-1 shadow-md">
+      <Text class="text-[11px] text-popover-foreground">{props.text}</Text>
+    </Tooltip>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // AppButton
 // ---------------------------------------------------------------------------
 
@@ -328,12 +344,17 @@ export function DropdownMenu(props: {
         <Text class="text-[10px] text-muted-foreground">▾</Text>
       </Button>
 
+      {/* Closed, the overlay stays mounted, only hidden, and NSH 0.11 still
+          counts it as shown: with `onPressOutside` it turns every right
+          click into a press that only closes it, so no context menu opens.
+          `closing` lets presses outside, Escape and right clicks pass it. */}
       <Overlay
         anchor={triggerRef()}
         placement="bottom"
         align={props.align ?? "start"}
         offset={4}
         margin={8}
+        closing={!open()}
         onPressOutside={() => {
           if (open()) open.set(false);
         }}
@@ -414,6 +435,8 @@ export function ModalDialog(props: {
   const opened = useShownOnce(() => props.open);
   return (
     <Overlay
+      // Hidden while closed: Escape goes past it (see DropdownMenu).
+      closing={!props.open}
       onCancel={() => {
         if (props.open) props.onClose();
       }}

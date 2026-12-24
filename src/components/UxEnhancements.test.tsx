@@ -175,3 +175,30 @@ test("UI i18n: switches between English and Chinese across TopBar, TabBar menu, 
   expect(app.texts()).toContain("Settings");
   expect(app.texts()).toContain("Import");
 });
+
+test("Tooltips: hovering shows the text, with Cmd in shortcuts on macOS", async () => {
+  const app = await openRustman();
+
+  await app.hover("id:topbar-sidebar-toggle-btn");
+  await app.wait(600);
+  expect(app.texts()).toContain("Collapse Sidebar (Cmd+B)");
+
+  await app.hover("id:tabbar-new-btn");
+  await app.wait(600);
+  expect(app.texts()).toContain("New HTTP Request Tab (Cmd+T)");
+  expect(app.texts()).not.toContain("Collapse Sidebar (Cmd+B)");
+
+  // Localized, as the rest of the UI
+  await app.press("id:topbar-locale-btn");
+  await app.hover("id:topbar-sidebar-toggle-btn");
+  await app.wait(600);
+  expect(app.texts()).toContain("收起侧边栏 (Cmd+B)");
+});
+
+test("Tooltips: shortcuts read Ctrl on Windows", async () => {
+  const app = await open("../../App.tsx", { platform: "windows", width: 1280, height: 820 });
+
+  await app.hover("id:topbar-sidebar-toggle-btn");
+  await app.wait(600);
+  expect(app.texts()).toContain("Collapse Sidebar (Ctrl+B)");
+});

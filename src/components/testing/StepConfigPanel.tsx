@@ -92,6 +92,7 @@ export function StepConfigPanel(props: {
         <Text class="text-[11px] font-medium text-muted-foreground">Group name</Text>
         <Input
           testID="step-group-name"
+          autoCorrect={false}
           value={props.step?.kind === "group" ? props.step.name : ""}
           onChange={({ value }) => props.onChange((s) => (s.kind === "group" ? { ...s, name: value } : s))}
           class="rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
@@ -107,6 +108,7 @@ export function StepConfigPanel(props: {
           <Text class="w-[90px] text-[11px] font-medium text-muted-foreground">Name</Text>
           <Input
             testID="step-name"
+            autoCorrect={false}
             value={requestStep()?.name ?? ""}
             placeholder={location()?.loc.item.name ?? resolved()?.name ?? "Step name"}
             onChange={({ value }) => updateRequest((s) => ({ ...s, name: value || undefined }))}

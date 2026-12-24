@@ -471,6 +471,8 @@ export function TestingSidebar() {
         align="end"
         offset={4}
         margin={8}
+        // Hidden while closed: let right clicks reach context menus (see DropdownMenu).
+        closing={!menu()}
         onPressOutside={() => {
           if (menu()) menu.set(null);
         }}
